@@ -51,6 +51,7 @@ small, .small { font-size: 12.5px; }
 }
 .install-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .install-row[hidden] { display: none; }
+#install-hint { flex: 1 1 0; min-width: 0; }
 .badge.ok { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
 .badge.off { background: #fef3c7; color: #92400e; border-color: #fde68a; }
 
