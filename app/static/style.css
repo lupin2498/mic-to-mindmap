@@ -49,6 +49,8 @@ small, .small { font-size: 12.5px; }
   font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #eef2ff; color: #3730a3;
   border: 1px solid #c7d2fe; white-space: nowrap;
 }
+.install-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.install-row[hidden] { display: none; }
 .badge.ok { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
 .badge.off { background: #fef3c7; color: #92400e; border-color: #fde68a; }
 

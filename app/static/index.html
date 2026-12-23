@@ -4,7 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mic to Mindmap</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Ccircle cx=%2732%27 cy=%2732%27 r=%2730%27 fill=%27%234f46e5%27/%3E%3Crect x=%2724%27 y=%2712%27 width=%2716%27 height=%2726%27 rx=%278%27 fill=%27white%27/%3E%3Cpath d=%27M18 32a14 14 0 0 0 28 0M32 46v8M24 54h16%27 stroke=%27white%27 stroke-width=%274%27 fill=%27none%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
+  <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/icons/icon-192.png" sizes="192x192" type="image/png">
+  <link rel="manifest" href="/static/manifest.json">
+  <meta name="theme-color" content="#4f46e5">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Mic2Mindmap">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -29,6 +37,11 @@
       <span class="badge" id="badge-whisper">Giọng nói: …</span>
       <span class="badge" id="badge-ollama">Tóm tắt: …</span>
       <span class="badge" id="badge-memory">Lưu trữ: …</span>
+    </div>
+    <div class="install-row" id="install-row" hidden>
+      <button class="btn primary small" id="btn-install" hidden>📲 Cài ứng dụng</button>
+      <span class="muted small" id="install-hint" hidden></span>
+      <button class="btn small" id="btn-install-close" aria-label="Ẩn gợi ý cài ứng dụng">✕</button>
     </div>
   </header>
 

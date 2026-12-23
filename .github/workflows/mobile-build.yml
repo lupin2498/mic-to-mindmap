@@ -110,6 +110,15 @@ jobs:
     if: ${{ always() && (needs.android.result == 'success' || needs.ios.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Gói bản cài PWA (mở từ trình duyệt, cài vào màn hình chính)
+        run: |
+          node mobile/build-web.js --pwa "$RUNNER_TEMP/pwa"
+          mkdir -p artifacts/pwa
+          (cd "$RUNNER_TEMP/pwa" && zip -qr "$GITHUB_WORKSPACE/artifacts/pwa/mic-to-mindmap-pwa.zip" .)
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -124,8 +133,10 @@ jobs:
 
             - `mic-to-mindmap-release.apk` / `mic-to-mindmap-debug.apk`: cài trực tiếp trên Android (bật "Cài ứng dụng không rõ nguồn gốc").
             - `mic-to-mindmap-unsigned.ipa`: bộ cài iOS **chưa ký**. Ký bằng Apple ID qua Sideloadly/AltStore, hoặc mở `mobile/ios/App/App.xcodeproj` bằng Xcode, chọn Team của bạn rồi cài lên máy.
+            - `mic-to-mindmap-pwa.zip`: bản cài PWA (ứng dụng web cài vào màn hình chính, dùng được khi mất mạng). Giải nén lên bất kỳ máy chủ web nào có HTTPS, hoặc dùng bản GitHub Pages của repo (thư mục `docs/`).
 
             Ứng dụng tự chạy trên điện thoại, không cần máy chủ và không cần AI: nói là ra văn bản, dừng là tự tóm tắt và vẽ sơ đồ tư duy. Lần đầu ghi âm hãy cho phép quyền micro (iOS hỏi thêm quyền nhận dạng giọng nói). Máy chủ AI trong mạng LAN (`./run.sh --host 0.0.0.0`) chỉ là tùy chọn, nhập ở mục "Máy chủ AI" đầu trang.
           files: |
             artifacts/**/*.apk
             artifacts/**/*.ipa
+            artifacts/**/*.zip

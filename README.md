@@ -83,6 +83,20 @@ Muốn dùng thêm AI: chạy `./run.sh --host 0.0.0.0` trên máy tính cùng m
 
 Chi tiết build thủ công, ký release và cấu hình xem [`mobile/README.md`](mobile/README.md).
 
+## Cài như ứng dụng web (PWA)
+
+Không muốn cài APK/IPA? Mở bản web rồi "cài" thẳng từ trình duyệt: ứng dụng có biểu tượng trên màn hình chính, mở toàn màn hình, chạy độc lập như app điện thoại (không cần máy chủ, dữ liệu lưu trong máy) và **mở được khi mất mạng**.
+
+- Địa chỉ cài: **https://lupin2498.github.io/mic-to-mindmap/**. GitHub Pages phục vụ thư mục `docs/` của nhánh đang dùng; lần đầu chủ repo bật một lần ở *Settings → Pages → Build and deployment → Source: Deploy from a branch*, chọn nhánh `ccr-917aaad6-9ufq0r`, thư mục `/docs`, rồi *Save* (khoảng một phút sau địa chỉ chạy).
+- **Android (Chrome):** mở địa chỉ trên, bấm nút **📲 Cài ứng dụng** ở đầu trang (hoặc menu ⋮ → *Cài đặt ứng dụng*).
+- **iPhone/iPad (Safari):** bấm nút Chia sẻ → *Thêm vào MH chính*.
+- **Máy tính (Chrome/Edge):** nút **📲 Cài ứng dụng** hoặc biểu tượng cài trên thanh địa chỉ.
+- Tự lưu trữ: tải `mic-to-mindmap-pwa.zip` ở pre-release [mobile-latest](https://github.com/lupin2498/mic-to-mindmap/releases/tag/mobile-latest), giải nén lên bất kỳ máy chủ web nào có **HTTPS** (trình duyệt chỉ cho cài và dùng micro qua HTTPS).
+
+Khác với app điện thoại: bản PWA nhận dạng giọng nói bằng dịch vụ của trình duyệt. Chrome trên Android và máy tính nói ra chữ được (cần mạng); Safari ở chế độ màn hình chính trên iPhone có thể không có nhận dạng giọng nói, khi đó vẫn dán văn bản và tóm tắt được. Nhập file ghi âm có sẵn chỉ chạy trên Chrome/Edge máy tính. Dữ liệu nằm trong trình duyệt của máy đó; xóa dữ liệu trang web là mất, nên xuất Markdown/SVG/PNG những gì cần giữ.
+
+Bản dựng: `cd mobile && npm run build:pwa` tạo lại `docs/` từ `app/static` (kèm `manifest.json`, biểu tượng, `sw.js` lưu sẵn mọi tệp để dùng offline). Sửa `app/static` thì chạy lệnh này rồi commit cả `docs/`; test `tests/test_pwa.py` báo đỏ nếu `docs/` cũ. Biểu tượng vẽ lại bằng `node scripts/make_icons.js`.
+
 ## Cấu hình (biến môi trường / `.env`)
 
 | Biến | Mặc định | Ý nghĩa |
@@ -141,6 +155,7 @@ E2E_OUT=/tmp/e2e node tests/e2e/run.js     # chọn nơi lưu ảnh chụp từn
 Bộ test chạy không cần Ollama/Whisper thật:
 
 - `tests/fakes.py` có Ollama giả chạy qua HTTP (`/api/tags`, `/api/chat`, `/api/embed`, `/api/embeddings`) và Whisper giả, bám sát hợp đồng thật để kiểm JSON hỏng, timeout, thiếu model, đổi model nhúng.
+- `tests/test_pwa.py` kiểm manifest, biểu tượng, service worker của bản PWA và việc `docs/` khớp bản dựng mới; bước E2E `pwa` cài thử (Chrome xác nhận cài được), mất mạng vẫn mở và tóm tắt được.
 - `tests/e2e/run.js` tự bật máy chủ trên thư mục dữ liệu tạm, dùng micro giả của Chromium, thay Web Speech API và plugin của app bằng bản giả điều khiển được (nói câu nào, lỗi lúc nào), in `PASS`/`FAIL` từng bước và thoát mã khác 0 khi có bước đỏ.
 - `mobile/android/app/src/test/...` kiểm trên JVM (`./gradlew testDebugUnitTest`, không cần máy ảo): vòng lặp nghe liên tục (`SpeechLoopTest`), điều phối nhận dạng từ file (`FileSessionTest`), bơm âm thanh qua đường ống (`FilePumpTest`), đổi tần số và trộn kênh (`PcmConverterTest`).
 - GitHub Actions: workflow **Tests (pytest + Playwright)** chạy hai bộ đầu ở mỗi lần push đụng tới `app/` hoặc `tests/`; workflow **Mobile build** chạy test Android rồi dựng APK/IPA. Xem kết quả ở tab Actions của repo.

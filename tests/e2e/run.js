@@ -56,6 +56,7 @@ function step(name, fn, opts) { steps.push({ name, fn, opts: opts || {} }); }
 
 let API = '';      // origin của máy chủ FastAPI
 let WWW = '';      // origin của bản di động (mobile/www)
+let PWA = '';      // địa chỉ bản cài PWA, phục vụ ở thư mục con như GitHub Pages (https://<tài khoản>.github.io/mic-to-mindmap/)
 let browser;
 
 async function api(method, url, body) {
@@ -1531,6 +1532,57 @@ step('doc-lap-xoa-khi-dang-luu: xóa cuộc họp đúng lúc đang lưu âm tha
   for (const key of ['upload', 'process', 'put']) assert(out[key] === 'ok' || out[key] === 404, `${key}: xong trước khi xóa hoặc báo 404 (${out[key]})`);
 });
 
+step('pwa: bản cài PWA cài được, mở và tóm tắt được khi mất mạng, có nút cài và hướng dẫn cho iPhone', async (ctx) => {
+  const page = ctx.page = await open(PWA, PHONE);
+  await until(() => page.evaluate(() => document.querySelector('#badge-memory').textContent === 'Lưu trên máy này'), 'chạy độc lập');
+  const scope = await page.evaluate(async () => (await navigator.serviceWorker.ready).scope);
+  eq(scope, PWA, 'service worker phủ đúng thư mục của ứng dụng');
+  await page.reload();
+  await page.waitForSelector('#btn-new-meeting');
+  assert(await page.evaluate(() => !!navigator.serviceWorker.controller), 'trang do service worker phục vụ');
+  // Chrome xác nhận cài được (manifest, biểu tượng, phạm vi đều hợp lệ)
+  const cdp = await page.context().newCDPSession(page);
+  const installable = await cdp.send('Page.getInstallabilityErrors');
+  eq(installable.installabilityErrors.map((e) => e.errorId).filter((id) => id !== 'in-incognito'), [], 'không có lỗi cài đặt');
+  const manifest = await cdp.send('Page.getAppManifest');
+  eq([manifest.url, manifest.errors], [`${PWA}manifest.json`, []], 'manifest đọc được, không lỗi');
+  // nút "Cài ứng dụng" hiện khi trình duyệt báo cài được, bấm là mở hộp thoại cài của trình duyệt
+  assert(await page.isHidden('#install-row'), 'chưa cài được thì không hiện gì');
+  await page.evaluate(() => {
+    const event = new Event('beforeinstallprompt', { cancelable: true });
+    event.prompt = () => { window.__prompted = (window.__prompted || 0) + 1; return Promise.resolve(); };
+    window.dispatchEvent(event);
+  });
+  assert(await page.isVisible('#btn-install'), 'hiện nút cài ứng dụng');
+  await page.click('#btn-install');
+  eq(await page.evaluate(() => window.__prompted), 1, 'mở hộp thoại cài của trình duyệt');
+  assert(await page.isHidden('#install-row'), 'bấm xong thì ẩn nút');
+  await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
+  assert(/Đã cài ứng dụng/.test(await page.textContent('#toast')), 'báo đã cài');
+  // mất mạng: vẫn mở được và tóm tắt, vẽ sơ đồ tư duy ngay trên máy
+  await page.context().setOffline(true);
+  await page.reload();
+  await page.waitForSelector('#btn-new-meeting');
+  await page.fill('#manual-transcript', VI);
+  await page.click('#btn-analyze-text');
+  await waitResult(page, 'Kế hoạch ra mắt sản phẩm mới');
+  assert((await page.locator('#mindmap .mm-node').count()) >= 4, 'có sơ đồ tư duy khi không có mạng');
+  await page.context().setOffline(false);
+  eq(page.requests.filter((u) => !u.startsWith(PWA) && !u.startsWith('data:') && !u.startsWith('blob:')), [], 'không gọi ra ngoài');
+  // iPhone: Safari không có nút cài tự động, chỉ cách thêm vào màn hình chính; tắt gợi ý thì không hiện lại
+  const iphone = await open(null, PHONE, { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
+  await iphone.goto(PWA);
+  await iphone.waitForSelector('#btn-new-meeting');
+  assert(/Chia sẻ.*Thêm vào MH chính/.test(await iphone.textContent('#install-hint')) && await iphone.isVisible('#install-row'), 'hướng dẫn cài trên iPhone');
+  await iphone.click('#btn-install-close');
+  assert(await iphone.isHidden('#install-row'), 'tắt được gợi ý');
+  await iphone.reload();
+  await iphone.waitForSelector('#btn-new-meeting');
+  assert(await iphone.isHidden('#install-row'), 'đã tắt thì không hiện lại');
+  eq(iphone.errors, [], 'không lỗi trên iPhone');
+  await iphone.context().close();
+});
+
 step('di-dong-www: máy chủ AI là tùy chọn, nhập địa chỉ thì chạy chéo origin, bỏ đi thì về độc lập', async (ctx) => {
   const page = ctx.page = await open(WWW + '/', PHONE, { speech: 'native' });
   await analyzeText(page, 'Ghi chú trên máy');
@@ -1687,11 +1739,15 @@ step('speech-native: plugin của app được ưu tiên, không dùng được 
 async function waitHttp(url, child) {
   await until(async () => { if (child.exitCode !== null) throw new Error('máy chủ thử đã thoát'); return (await fetch(url)).ok; }, `máy chủ ${url} sẵn sàng`, 30000);
 }
-function serveStatic(dir) {
-  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+function serveStatic(dir, base) {
+  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
+  const prefix = base || '/';
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
-      const rel = decodeURIComponent(req.url.split('?')[0]);
+      let rel = decodeURIComponent(req.url.split('?')[0]);
+      if (!rel.startsWith(prefix)) { res.writeHead(404); res.end('not found'); return; }
+      rel = '/' + rel.slice(prefix.length);
       const file = path.join(dir, rel === '/' ? 'index.html' : rel);
       if (!file.startsWith(dir) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); res.end('not found'); return; }
       res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' });
@@ -1714,13 +1770,18 @@ function serveStatic(dir) {
   });
   let failed = 0;
   const skipped = [];
-  let www;
+  let www, pwa, pwaDir;
   try {
     API = `http://127.0.0.1:${port}`;
     await waitHttp(`${API}/api/health`, server);
     execFileSync('node', [path.join(ROOT, 'mobile', 'build-web.js')], { stdio: 'ignore' });
     www = await serveStatic(path.join(ROOT, 'mobile', 'www'));
     WWW = `http://localhost:${www.address().port}`;   // khác origin với API (127.0.0.1)
+    // bản cài PWA dựng mới (không dùng docs/ có thể đã cũ), ở thư mục con như trên GitHub Pages
+    pwaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm2m-e2e-pwa-'));
+    execFileSync('node', [path.join(ROOT, 'mobile', 'build-web.js'), '--pwa', pwaDir], { stdio: 'ignore' });
+    pwa = await serveStatic(pwaDir, '/mic-to-mindmap/');
+    PWA = `http://localhost:${pwa.address().port}/mic-to-mindmap/`;
     // Máy không đặt locale UTF-8 (CI, container) thì Chromium đổi tên file tải xuống có dấu thành "download"
     // (đã đo: LANG rỗng -> "download", LANG=C.UTF-8 -> đúng tên). Đây là lỗi môi trường, không phải lỗi app.
     browser = await chromium.launch({
@@ -1752,6 +1813,8 @@ function serveStatic(dir) {
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (www) www.close();
+    if (pwa) pwa.close();
+    if (pwaDir) fs.rmSync(pwaDir, { recursive: true, force: true });
     server.kill('SIGTERM');
     fs.rmSync(dataDir, { recursive: true, force: true });
   }

@@ -15,6 +15,7 @@
 
   // ------------------------------------------------------------------ API
   const IS_MOBILE = !!window.M2M_MOBILE;     // bản đóng gói: chạy độc lập được, máy chủ AI là tùy chọn
+  const IS_PWA = !!window.M2M_PWA;           // bản cài PWA (mở từ trình duyệt): có service worker để dùng khi mất mạng
   let API_BASE = '';
   try { API_BASE = IS_MOBILE ? (localStorage.getItem('m2m.server') || '') : ''; } catch (_) { API_BASE = ''; }
   API_BASE = API_BASE.replace(/\/+$/, '');
@@ -244,6 +245,15 @@
     const box = $('#server-box');
     if (!IS_MOBILE) return;
     box.hidden = false;
+    const httpsOnly = IS_PWA && location.protocol === 'https:';
+    if (httpsOnly) {
+      // trang chạy qua HTTPS: trình duyệt chặn gọi tới địa chỉ http:// (máy chủ trong mạng LAN), nói trước cho rõ
+      $('#server-url').placeholder = 'VD: https://may-chu-cua-ban:8000';
+      const note = document.createElement('p');
+      note.className = 'muted small';
+      note.textContent = 'Bản cài từ trình duyệt chạy qua HTTPS nên chỉ nối được máy chủ có địa chỉ https://.';
+      box.insertBefore(note, box.querySelector('.server-row'));
+    }
     $('#server-url').value = API_BASE;
     $('#server-summary').textContent = API_BASE ? `⚙ Máy chủ AI: ${API_BASE}` : '⚙ Máy chủ AI (tùy chọn): đang chạy độc lập';
     $('#btn-server-clear').hidden = !API_BASE;
@@ -253,7 +263,7 @@
     };
     $('#btn-server-save').addEventListener('click', () => {
       let value = $('#server-url').value.trim().replace(/\/+$/, '');
-      if (value && !/^https?:\/\//i.test(value)) value = `http://${value}`;
+      if (value && !/^https?:\/\//i.test(value)) value = `${httpsOnly ? 'https' : 'http'}://${value}`;
       save(value);
     });
     $('#btn-server-clear').addEventListener('click', () => save(''));
@@ -1286,8 +1296,70 @@
     if (isRecording() || rec.stopping || state.capture || fileJob) { e.preventDefault(); e.returnValue = ''; }
   });
 
+  // ------------------------------------------------------- cài như ứng dụng (PWA)
+  function isAppleTouch() {
+    return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+  function runsInstalled() {
+    return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+  }
+  /* Nút "Cài ứng dụng": trình duyệt báo cài được (Chrome, Edge, Android) thì hiện nút; iPhone không có nút tự động
+     nên chỉ cách thêm vào màn hình chính. Đã cài, đang chạy như ứng dụng hoặc người dùng tắt gợi ý thì thôi. */
+  function setupInstall() {
+    const row = $('#install-row'), button = $('#btn-install'), hint = $('#install-hint');
+    let deferred = null;
+    let off = false;
+    try { off = localStorage.getItem('m2m.install') === 'off'; } catch (_) { /* bộ nhớ bị chặn */ }
+    const render = () => { row.hidden = off || runsInstalled() || (button.hidden && hint.hidden); };
+    window.addEventListener('beforeinstallprompt', (event) => {
+      event.preventDefault();   // dùng nút của ứng dụng thay cho thanh gợi ý của trình duyệt
+      deferred = event;
+      button.hidden = false;
+      hint.hidden = true;
+      render();
+    });
+    button.addEventListener('click', async () => {
+      if (!deferred) return;
+      const prompt = deferred;
+      deferred = null;
+      button.hidden = true;
+      render();
+      try { await prompt.prompt(); } catch (_) { /* người dùng đóng hộp thoại */ }
+    });
+    window.addEventListener('appinstalled', () => {
+      deferred = null;
+      button.hidden = true;
+      hint.hidden = true;
+      render();
+      toast('Đã cài ứng dụng. Mở từ màn hình chính (hoặc danh sách ứng dụng) để dùng như ứng dụng thường.');
+    });
+    $('#btn-install-close').addEventListener('click', () => {
+      off = true;
+      try { localStorage.setItem('m2m.install', 'off'); } catch (_) { /* bộ nhớ bị chặn */ }
+      render();
+    });
+    if (IS_PWA && isAppleTouch()) {
+      hint.textContent = 'Cài như ứng dụng: trong Safari bấm nút Chia sẻ rồi chọn "Thêm vào MH chính".';
+      hint.hidden = false;
+    }
+    render();
+  }
+  /* Bản cài PWA: service worker lưu sẵn ứng dụng để mở khi mất mạng; xin trình duyệt đừng tự xóa dữ liệu đã lưu. */
+  function setupOffline() {
+    if (!IS_PWA || !('serviceWorker' in navigator)) return;
+    const updating = !!navigator.serviceWorker.controller;   // đã có bản cũ đang chạy: lần đổi sau là cập nhật
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (updating) toast('Đã tải bản mới của ứng dụng. Tải lại trang (hoặc mở lại ứng dụng) để dùng bản mới.');
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .catch(() => { /* trình duyệt không cho (chế độ riêng tư...): vẫn dùng được khi có mạng */ });
+    if (navigator.storage && typeof navigator.storage.persist === 'function') navigator.storage.persist().catch(() => {});
+  }
+
   // ----------------------------------------------------------------- init
   setupServerBox();
+  setupInstall();
+  setupOffline();
   $('#link-export-jsonl').href = apiUrl('/api/learning/export');
   // xuất JSONL và nhúng lại trí nhớ là việc của máy chủ AI: chế độ độc lập không có
   $('#link-export-jsonl').hidden = LOCAL;

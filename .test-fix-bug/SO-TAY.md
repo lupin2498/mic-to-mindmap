@@ -1,8 +1,8 @@
 # Sổ tay kiểm thử: mic-to-mindmap
 <!-- Agent test-fix-bug tự cập nhật sau mỗi lần chạy. -->
 ## Lệnh và môi trường
-- test backend: `python3 -m pytest -q` (122 test, khoảng 35 giây, không cần Ollama/Whisper thật; `tests/test_engine_parity.py` cần `node` để so bản JavaScript của bộ máy với bản Python, không có thì tự bỏ qua)
-- E2E giao diện: `E2E_OUT=<thư mục tạm> node tests/e2e/run.js` (38 bước, khoảng 2 phút rưỡi, tự bật máy chủ trên dữ liệu tạm; `--grep <chuỗi>` lọc theo chuỗi con của tên bước, không phải biểu thức chính quy; Chromium và Playwright cài sẵn, không chạy `playwright install`)
+- test backend: `python3 -m pytest -q` (127 test, khoảng 40 giây, không cần Ollama/Whisper thật; `tests/test_engine_parity.py` cần `node` để so bản JavaScript của bộ máy với bản Python, không có thì tự bỏ qua)
+- E2E giao diện: `E2E_OUT=<thư mục tạm> node tests/e2e/run.js` (39 bước, khoảng 2 phút rưỡi, tự bật máy chủ trên dữ liệu tạm; `--grep <chuỗi>` lọc theo chuỗi con của tên bước, không phải biểu thức chính quy; Chromium và Playwright cài sẵn, không chạy `playwright install`)
 - test Android trên JVM: `./gradlew testDebugUnitTest` trong `mobile/android` trên CI (42 test). Tại chỗ không có Android SDK nhưng chạy được bằng javac + JUnit: các file thuần Java (SpeechLoop, FileSession, FilePump, PcmConverter) cùng test của chúng; biên dịch thử cả plugin với `android-all.jar` (Robolectric) và `classes.jar` của Capacitor (tải từ Maven Central).
 - máy chủ thử tay: `M2M_DISABLE_WHISPER=1 M2M_DATA_DIR=<tạm> python3 -m uvicorn app.main:app --port 8765`
 - thăm dò nhanh không cần máy chủ: `TestClient(create_app(Settings(data_dir=..., sync_jobs=True, disable_ollama=True, disable_whisper=True)), raise_server_exceptions=False)`
@@ -30,6 +30,9 @@
 - [2026-11-14] Một bước E2E khẳng định nhiều lỗi thì trước khi sửa chỉ lỗi đầu tiên đỏ → chạy lại bước với từng bản sửa một phần để chắc mỗi khẳng định bắt được lỗi của nó (đã làm cho `doc-lap-nhap-file-roi-di`).
 - [2026-11-14] `local.js` (chế độ độc lập) giả lập API: mọi chỗ ghi lại cuộc họp đi qua `saveMeeting`, nay chỉ ghi khi cuộc họp còn (kiểm và ghi trong một giao dịch, `replace` của kho) và trả 404 như máy chủ → ghi kiểu mới cũng phải qua đó; thử nhanh bằng `window.M2MLocal.request(...)` trong trang `mobile/www` (bước `doc-lap-xoa-khi-dang-luu`).
 - [2026-11-14] So bộ máy Python với JavaScript trên nhiều hạt giống: chép `_cases()`/`_python()` của `tests/test_engine_parity.py`, đổi `SEED`, chạy qua `tests/js/engine_cli.js` (mỗi hạt giống khoảng 5.000 ca, 20 giây).
+
+- [2026-12-23] `docs/` là bản PWA do GitHub Pages phục vụ, dựng từ `app/static` bằng `cd mobile && npm run build:pwa`: sửa `app/static` mà không dựng lại và commit `docs/` thì `tests/test_pwa.py::test_docs_folder_matches_a_fresh_build` đỏ. Ứng dụng Capacitor (`mobile/www`) cố ý không có `sw.js`.
+- [2026-12-23] Proxy của phiên chặn API GitHub Pages (`repos/.../pages` trả 403): không bật Pages được từ đây, chủ repo phải bật trong Settings.
 
 ## Bản đồ phủ
 - Lõi văn bản, heuristic, mind map, đọc JSON của LLM: unit + fuzz hạt giống cố định; còn thiếu ngôn ngữ ngoài Việt/Anh.

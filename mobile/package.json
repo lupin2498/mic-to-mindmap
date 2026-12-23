@@ -5,6 +5,7 @@
   "description": "Ứng dụng di động Mic to Mindmap (Capacitor): nói ra văn bản, tự tóm tắt và vẽ sơ đồ tư duy ngay trên máy, không cần AI",
   "scripts": {
     "build:web": "node build-web.js",
+    "build:pwa": "node build-web.js --pwa ../docs",
     "sync": "npm run build:web && npx cap sync",
     "android": "npm run sync && npx cap open android",
     "ios": "npm run sync && npx cap open ios"

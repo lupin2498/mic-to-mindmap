@@ -1,27 +1,115 @@
-/* Tạo thư mục www cho ứng dụng di động từ giao diện web trong app/static.
-   - Chuyển đường dẫn /static/... thành tương đối để Capacitor phục vụ từ gốc.
+/* Dựng giao diện web trong app/static thành bản chạy độc lập (không cần máy chủ):
+     node build-web.js                 -> mobile/www, cho ứng dụng di động (Capacitor)
+     node build-web.js --pwa <thư mục>  -> bản cài PWA (mặc định ../docs, nơi GitHub Pages phục vụ)
+   - Chuyển đường dẫn /static/... thành tương đối, để chạy được ở gốc (Capacitor) lẫn ở thư mục con (GitHub Pages).
    - Chèn cờ window.M2M_MOBILE trước mọi script: app.js chạy ĐỘC LẬP (nhận dạng giọng nói, tóm tắt, vẽ sơ đồ tư duy
-     và lưu dữ liệu ngay trên máy), máy chủ AI trong mạng LAN chỉ là tùy chọn. */
+     và lưu dữ liệu ngay trên máy), máy chủ AI chỉ là tùy chọn.
+   - Bản PWA có thêm cờ window.M2M_PWA và service worker (sw.js) lưu sẵn toàn bộ ứng dụng để mở được khi không có mạng.
+     Ứng dụng Capacitor không có sw.js: ở đó tệp đã nằm sẵn trong gói cài, bộ nhớ đệm chỉ làm chậm việc cập nhật. */
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const SRC = path.resolve(__dirname, '..', 'app', 'static');
-const OUT = path.resolve(__dirname, 'www');
+// M2M_STATIC_DIR: dựng từ một bản sao khác của app/static (bài test dùng, để không phải sửa mã nguồn thật)
+const SRC = path.resolve(process.env.M2M_STATIC_DIR || path.join(__dirname, '..', 'app', 'static'));
+const args = process.argv.slice(2);
+const pwaAt = args.indexOf('--pwa');
+const PWA = pwaAt >= 0;
+const OUT = PWA
+  ? path.resolve(args[pwaAt + 1] && !args[pwaAt + 1].startsWith('--') ? args[pwaAt + 1] : path.join(__dirname, '..', 'docs'))
+  : path.resolve(__dirname, 'www');
 
-fs.rmSync(OUT, { recursive: true, force: true });
-fs.mkdirSync(OUT, { recursive: true });
-for (const name of fs.readdirSync(SRC)) {
-  const from = path.join(SRC, name);
-  if (!fs.statSync(from).isFile()) continue;
-  if (name === 'index.html') {
-    let html = fs.readFileSync(from, 'utf8');
-    html = html.replace(/(href|src)="\/static\//g, '$1="./');
-    const first = html.indexOf('<script src="./');
-    if (first < 0) throw new Error('index.html không còn thẻ <script src="/static/...">: không biết chèn cờ M2M_MOBILE vào đâu');
-    html = html.slice(0, first) + '<script>window.M2M_MOBILE = true;</script>\n  ' + html.slice(first);
-    fs.writeFileSync(path.join(OUT, name), html);
-  } else {
-    fs.copyFileSync(from, path.join(OUT, name));
+function copyDir(from, to) {
+  fs.mkdirSync(to, { recursive: true });
+  for (const name of fs.readdirSync(from).sort()) {
+    const source = path.join(from, name);
+    const target = path.join(to, name);
+    if (fs.statSync(source).isDirectory()) copyDir(source, target);
+    else fs.copyFileSync(source, target);
   }
 }
-console.log(`Đã tạo ${OUT} từ ${SRC}`);
+
+/* Mọi tệp trong thư mục (đường dẫn tương đối, dấu /), sắp xếp để kết quả không phụ thuộc máy. */
+function listFiles(dir, prefix = '') {
+  const out = [];
+  for (const name of fs.readdirSync(dir).sort()) {
+    const full = path.join(dir, name);
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (fs.statSync(full).isDirectory()) out.push(...listFiles(full, rel));
+    else out.push(rel);
+  }
+  return out;
+}
+
+fs.rmSync(OUT, { recursive: true, force: true });
+copyDir(SRC, OUT);
+
+// index.html: đường dẫn tương đối + cờ chạy độc lập
+const indexPath = path.join(OUT, 'index.html');
+let html = fs.readFileSync(indexPath, 'utf8');
+html = html.replace(/(href|src)="\/static\//g, '$1="./');
+const first = html.indexOf('<script src="./');
+if (first < 0) throw new Error('index.html không còn thẻ <script src="/static/...">: không biết chèn cờ M2M_MOBILE vào đâu');
+const flags = PWA ? 'window.M2M_MOBILE = true; window.M2M_PWA = true;' : 'window.M2M_MOBILE = true;';
+html = html.slice(0, first) + `<script>${flags}</script>\n  ` + html.slice(first);
+fs.writeFileSync(indexPath, html);
+
+// manifest.json: trên máy chủ ứng dụng nằm ở "/" và tệp ở "/static/"; bản dựng thì mọi thứ nằm cạnh index.html
+const manifestPath = path.join(OUT, 'manifest.json');
+const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+manifest.id = './';
+manifest.start_url = './';
+manifest.scope = './';
+manifest.icons = manifest.icons.map((icon) => Object.assign({}, icon, { src: icon.src.replace(/^\/static\//, '') }));
+fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+
+if (PWA) {
+  // GitHub Pages: không cho Jekyll xử lý (nó bỏ qua tệp/thư mục bắt đầu bằng "_")
+  fs.writeFileSync(path.join(OUT, '.nojekyll'), '');
+  const files = listFiles(OUT).filter((name) => name !== '.nojekyll');
+  const hash = crypto.createHash('sha256');
+  for (const name of files) {
+    hash.update(name);
+    hash.update('\0');
+    hash.update(fs.readFileSync(path.join(OUT, name)));
+  }
+  const version = hash.digest('hex').slice(0, 12);
+  const precache = ['./', ...files];
+  fs.writeFileSync(path.join(OUT, 'sw.js'), `/* Service worker của bản cài PWA Mic to Mindmap (tạo bởi mobile/build-web.js --pwa, đừng sửa tay).
+   Lưu sẵn toàn bộ ứng dụng khi cài, nên mở được và dùng được khi không có mạng. Mỗi bản dựng có VERSION riêng: lần mở
+   ứng dụng có mạng sau đó trình duyệt thấy sw.js đổi, tải bản mới về, xóa bản cũ. */
+const VERSION = '${version}';
+const CACHE = 'm2m-' + VERSION;
+const FILES = ${JSON.stringify(precache, null, 2)};
+const SCOPE = new URL('./', self.location).pathname;
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(CACHE)
+    .then((cache) => cache.addAll(FILES.map((file) => new Request(file, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(caches.keys()
+    .then((keys) => Promise.all(keys.filter((key) => key.startsWith('m2m-') && key !== CACHE).map((key) => caches.delete(key))))
+    .then(() => self.clients.claim()));
+});
+
+self.addEventListener('fetch', (event) => {
+  const request = event.request;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  // máy chủ AI (nếu người dùng nối) và mọi địa chỉ khác: đi thẳng ra mạng
+  if (url.origin !== self.location.origin || !url.pathname.startsWith(SCOPE)) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    // trang chính và tệp của ứng dụng luôn lấy từ bản đã lưu, để giao diện và mã cùng một phiên bản
+    const hit = request.mode === 'navigate'
+      ? (await cache.match('./')) || (await cache.match('index.html'))
+      : await cache.match(request, { ignoreSearch: true });
+    return hit || fetch(request);
+  })());
+});
+`);
+}
+console.log(`Đã tạo ${OUT} từ ${SRC}${PWA ? ' (bản cài PWA)' : ''}`);
