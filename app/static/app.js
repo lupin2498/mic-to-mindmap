@@ -746,8 +746,9 @@
     if (capture.blob) {
       audio.hidden = false;
       audio.src = URL.createObjectURL(capture.blob);
+      // đã đo được thời lượng thì giữ: file do Safari ghi ra chỉ khai thời lượng của giây đầu tiên
       audio.onloadedmetadata = () => {
-        if (state.capture === capture && isFinite(audio.duration) && audio.duration > 0) capture.duration = audio.duration;
+        if (state.capture === capture && !capture.duration && isFinite(audio.duration) && audio.duration > 0) capture.duration = audio.duration;
       };
     } else {
       audio.hidden = true;
@@ -936,7 +937,7 @@
       if (recorded) setCapture({ blob: current.file, ext: current.ext, duration: current.duration, text: '' });
       return;
     }
-    const duration = current.duration || (result && result.duration) || 0;
+    const duration = Math.max(current.duration || 0, (result && result.duration) || 0);
     if (!text) {
       const message = err ? err.message : 'Không nhận dạng được lời nói nào trong file.';
       resetLive();

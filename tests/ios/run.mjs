@@ -168,8 +168,9 @@ async function liveTest(phone) {
     await run(`window.__steps = [];
     const note = (text) => window.__steps.push(text);
     for (const type of ['touchstart', 'click']) document.addEventListener(type, (e) => note(type + ' ' + (e.target.id || e.target.tagName)), true);
-    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-    navigator.mediaDevices.getUserMedia = async (constraints) => {
+    const devices = window.__devices = navigator.mediaDevices;     // giữ tham chiếu, kẻo Safari dọn mất bản giả
+    const open = devices.getUserMedia.bind(devices);
+    devices.getUserMedia = async (constraints) => {
       try {
         note('xin micro ' + JSON.stringify(constraints));
         const real = await open({ audio: true });
@@ -195,13 +196,26 @@ async function liveTest(phone) {
     await tap('btn-stop');
     await until("document.querySelector('#tab-result').classList.contains('active') && document.querySelector('#result-status').hidden && !document.querySelector('#result-body').hidden", 120, 'có kết quả');
     screenshot(phone, 'ghi-xong');
-    const [text, audio] = await run("return [document.querySelector('#edit-transcript').value, !document.querySelector('#result-audio').hidden]");
+    const text = await run("return document.querySelector('#edit-transcript').value");
+    /* Phiên điều khiển là phiên riêng tư, Safari không cho cất Blob: đúng chỗ cần kiểm là vẫn nghe lại được trọn bản ghi. */
+    await until("!document.querySelector('#result-audio').hidden", 15, 'có bản ghi âm để nghe lại');
+    await run(`window.__audio = null;
+      (async () => {
+        const audio = document.querySelector('#result-audio');
+        const blob = await (await fetch(audio.src)).blob();
+        const decoded = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await blob.arrayBuffer());
+        window.__audio = { size: blob.size, type: blob.type, decoded: decoded.duration, reported: String(audio.duration) };
+      })().catch((err) => { window.__audio = { error: String(err) }; });`);
+    await until('window.__audio', 30, 'đọc lại bản ghi âm đã lưu');
+    const audio = await run("return Object.assign({ meta: document.querySelector('#result-meta').textContent }, window.__audio)");
     console.log('    các bước:', (await run('return window.__steps')).join(' > '));
     console.log('    chữ lúc đang nói:', live.replace(/\s+/g, ' ').trim());
-    console.log('    văn bản:', text.replace(/\s+/g, ' ').trim(), '| có file ghi âm:', audio);
+    console.log('    văn bản:', text.replace(/\s+/g, ' ').trim());
+    console.log('    bản ghi âm đã lưu:', JSON.stringify(audio));
     const errors = wordErrors(text);
     if (errors > 0.15) throw new Error(`sai ${Math.round(errors * 100)}% số từ: "${text}"`);
     if (!live.trim()) throw new Error('không hiện chữ lúc đang nói');
+    if (!(audio.decoded > 15)) throw new Error('bản ghi âm đã lưu không đủ tiếng');
     return { done: `sai ${Math.round(errors * 100)}% số từ` };
   } finally {
     if (session) await command('DELETE', session).catch(() => {});

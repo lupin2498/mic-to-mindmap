@@ -1720,6 +1720,38 @@ step('iphone-ghi-am: iPhone nói → chữ hiện dần → dừng là nhận d�
   eq(outside(page), [], 'không gọi ra ngoài');
 });
 
+step('iphone-tab-rieng-tu: Safari không cho cất Blob và khai sai thời lượng file vừa ghi: vẫn nghe lại được, thời lượng đúng', async (ctx) => {
+  const page = ctx.page = await openIphone();
+  await micPlays(page, 'speech.mp3');
+  await page.addInitScript(() => {
+    window.__refused = 0;
+    // tab riêng tư: "Error preparing Blob/File data to be stored in object store", giao dịch bị hủy
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, ...rest) {
+      const request = put.call(this, value, ...rest);
+      if (value && value.blob instanceof Blob) { window.__refused++; this.transaction.abort(); }
+      return request;
+    };
+    // file mp4 do Safari ghi ra chỉ khai thời lượng của khúc đầu
+    Object.defineProperty(HTMLMediaElement.prototype, 'duration', { get: () => 0.998 });
+  });
+  await loadIphone(page);
+  await page.uncheck('#auto-process');
+  await page.tap('#btn-record');
+  await until(() => page.evaluate(() => window.__mic.ended), 'nói hết', 30000);
+  await page.tap('#btn-stop');
+  await until(() => page.evaluate(() => !document.querySelector('#preview').hidden && document.querySelector('#audio-preview').readyState >= 1), 'xem trước bản ghi', 20000);
+  await page.tap('#btn-process');
+  await waitResult(page, TONES_TITLE);
+  eq(flat(await page.inputValue('#edit-transcript')), TONES.join(' '), 'văn bản đủ, đúng');
+  assert(/⏱ 00:1[5-9]/.test(await page.textContent('#result-meta')), `thời lượng: ${await page.textContent('#result-meta')}`);
+  eq(await page.evaluate(() => window.__refused), 1, 'trình duyệt đã từ chối cất Blob');
+  await until(() => page.evaluate(() => !document.querySelector('#result-audio').hidden && document.querySelector('#result-audio').src.startsWith('blob:')), 'vẫn nghe lại được');
+  const saved = await page.evaluate(async () => { const b = await (await fetch(document.querySelector('#result-audio').src)).blob(); return { size: b.size, type: b.type }; });
+  assert(saved.size > 20000 && /^audio\//.test(saved.type), `file nghe lại: ${JSON.stringify(saved)}`);
+  assert(!/Không lưu được/.test(await page.textContent('#toast')), 'không báo lỗi lưu');
+});
+
 step('iphone-mat-mang: chưa tải được bộ nhận dạng thì vẫn ghi, báo rõ, có mạng lại thì chuyển bản ghi thành văn bản', async (ctx) => {
   const page = ctx.page = await openIphone();
   await micPlays(page, 'speech.mp3');

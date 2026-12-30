@@ -16,27 +16,21 @@ permissions:
 
 jobs:
   safari:
-    name: Nhập file và ghi âm (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: "iOS cũ nhất có sẵn", phone: oldest }
-          - { name: "iOS mới nhất có sẵn", phone: newest }
+    name: Nhập file và ghi âm trên iPhone giả lập
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: sudo safaridriver --enable
-      - name: Chạy trên iPhone giả lập
+      - name: Chạy trên iOS cũ nhất và mới nhất có sẵn
         env:
           OUT: ${{ runner.temp }}/ios-safari
-        run: node tests/ios/run.mjs --phone ${{ matrix.phone }}
+        run: node tests/ios/run.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ios-safari-${{ matrix.phone }}
+          name: ios-safari
           path: ${{ runner.temp }}/ios-safari

@@ -246,12 +246,23 @@
     for (const row of await all('feedback')) if (row.meeting_id === id) await del('feedback', row.id);
     return null;
   }
+  const MAX_COPIED_AUDIO = 50 * 1024 * 1024;
+  /* Tab riêng tư của Safari không cho cất Blob vào kho, chỉ nhận dữ liệu thô. File quá lớn thì thôi, kẻo hết bộ nhớ. */
+  async function putAudio(id, blob) {
+    const mime = blob.type || 'audio/webm';
+    try {
+      await put('audio', { id, blob, mime });
+    } catch (err) {
+      if (blob.size > MAX_COPIED_AUDIO) throw err;
+      await put('audio', { id, buffer: await blob.arrayBuffer(), mime });
+    }
+  }
   const TEXT_SOURCES = ['device', 'file', 'browser'];   // văn bản do thiết bị nhận dạng: lúc nói, từ file, trình duyệt
   async function uploadAudio(id, form) {
     const m = await meetingOr404(id);
     const blob = form.get('audio');
     if (!blob || !blob.size) throw apiError(400, 'File âm thanh rỗng');
-    await put('audio', { id, blob, mime: blob.type || 'audio/webm' });
+    await putAudio(id, blob);
     m.has_audio = true;
     m.audio_mime = blob.type || 'audio/webm';
     m.status = 'recorded';
@@ -273,7 +284,8 @@
   }
   async function audioUrl(id) {
     const row = await get('audio', id);
-    return row && row.blob ? URL.createObjectURL(row.blob) : '';
+    const blob = row && (row.blob || (row.buffer && new Blob([row.buffer], { type: row.mime })));
+    return blob ? URL.createObjectURL(blob) : '';
   }
 
   // ---------------------------------------------------------------- thuật ngữ

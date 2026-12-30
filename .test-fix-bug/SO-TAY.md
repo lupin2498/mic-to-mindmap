@@ -2,7 +2,7 @@
 <!-- Agent test-fix-bug tự cập nhật sau mỗi lần chạy. -->
 ## Lệnh và môi trường
 - test backend: `python3 -m pytest -q` (127 test, khoảng 40 giây, không cần Ollama/Whisper thật; `tests/test_engine_parity.py` cần `node` để so bản JavaScript của bộ máy với bản Python, không có thì tự bỏ qua)
-- E2E giao diện: `E2E_OUT=<thư mục tạm> node tests/e2e/run.js` (39 bước, khoảng 2 phút rưỡi, tự bật máy chủ trên dữ liệu tạm; `--grep <chuỗi>` lọc theo chuỗi con của tên bước, không phải biểu thức chính quy; Chromium và Playwright cài sẵn, không chạy `playwright install`)
+- E2E giao diện: `E2E_OUT=<thư mục tạm> node tests/e2e/run.js` (47 bước, khoảng 2 phút rưỡi, tự bật máy chủ trên dữ liệu tạm; `--grep <chuỗi>` lọc theo chuỗi con của tên bước, không phải biểu thức chính quy; Chromium và Playwright cài sẵn, không chạy `playwright install`)
 - test Android trên JVM: `./gradlew testDebugUnitTest` trong `mobile/android` trên CI (42 test). Tại chỗ không có Android SDK nhưng chạy được bằng javac + JUnit: các file thuần Java (SpeechLoop, FileSession, FilePump, PcmConverter) cùng test của chúng; biên dịch thử cả plugin với `android-all.jar` (Robolectric) và `classes.jar` của Capacitor (tải từ Maven Central).
 - máy chủ thử tay: `M2M_DISABLE_WHISPER=1 M2M_DATA_DIR=<tạm> python3 -m uvicorn app.main:app --port 8765`
 - thăm dò nhanh không cần máy chủ: `TestClient(create_app(Settings(data_dir=..., sync_jobs=True, disable_ollama=True, disable_whisper=True)), raise_server_exceptions=False)`
@@ -39,9 +39,9 @@
 - API và pipeline: test tích hợp với SQLite thật, Ollama giả qua HTTP, Whisper giả; tương tranh bằng luồng thật và uvicorn thật; JSON thô hỏng (`tests/test_bad_input.py`). Còn thiếu: hai lượt tải lên đồng thời cho cùng cuộc họp; `Pipeline.start` gặp lỗi CSDL.
 - Tải file: tên lạ, rỗng, lớn, kiểu giả, dọn file cũ; còn thiếu giới hạn dung lượng (sản phẩm chưa có).
 - Bộ máy không cần AI: mẫu giống thật trong `tests/samples.py` (họp, bài giảng, ghi chú ngắn, văn bản nhận dạng giọng nói, giao việc đích danh, nói một mạch không dấu câu), khẳng định hành vi ở `tests/test_engine.py`, so Python với JavaScript trên hơn 5.000 ca (đợt 14/11 thử thêm 10 hạt giống, khớp hết); còn thiếu bản ghi thật dài hàng giờ, ngôn ngữ ngoài Việt/Anh, người phụ trách gọi bằng "X ơi".
-- Giao diện: 38 bước E2E (máy tính, 390px, `mobile/www` khác origin, chế độ độc lập, nhận dạng giọng nói giả qua Web Speech API và plugin, nhập file ghi âm qua Web Speech API nhận MediaStreamTrack và qua plugin giả, dịch vụ tự tắt giữa lúc nghe file, rời trang/mở cuộc họp khác/bấm cuộc họp mới khi đang chuyển file, đổi chiều cao khung nhìn khi đang phóng to và sửa nút sơ đồ, xóa cuộc họp đúng lúc chế độ độc lập đang ghi nó); chưa đụng `#mm-zoom-out`; chưa chạy Firefox, WebKit; chưa có bàn phím ảo thật.
+- Giao diện: 47 bước E2E (máy tính, 390px, `mobile/www` khác origin, chế độ độc lập, nhận dạng giọng nói giả qua Web Speech API và plugin, nhập file ghi âm qua Web Speech API nhận MediaStreamTrack và qua plugin giả, dịch vụ tự tắt giữa lúc nghe file, rời trang/mở cuộc họp khác/bấm cuộc họp mới khi đang chuyển file, đổi chiều cao khung nhìn khi đang phóng to và sửa nút sơ đồ, xóa cuộc họp đúng lúc chế độ độc lập đang ghi nó); chưa đụng `#mm-zoom-out`; chưa chạy Firefox, WebKit; chưa có bàn phím ảo thật.
 - Di động: kiểm tĩnh cấu hình, test JVM (vòng lặp nghe liên tục, điều phối nhận dạng từ file kể cả nhịp báo tiến trình, bơm âm thanh, đổi tần số) và dựng gói trên CI; phần dùng API Android/iOS thật (MediaCodec, SpeechRecognizer với EXTRA_AUDIO_SOURCE, SFSpeechRecognizer, AVAudioFile) chỉ mới được biên dịch; chưa chạy app trên máy ảo hay thiết bị.
-- Bộ nhận dạng trong trang (`app/static/asr/`): 18 test Node, 6 bước E2E `iphone-*`/`pwa-chuyen-sang-may` với mô hình đồ chơi, 1 bước với mô hình thật và giọng người thật, workflow iOS Safari trên iPhone giả lập; kiểm tay thêm bằng WebKitGTK giả iPhone: còn thiếu iPhone thật, tiếng họp thật nhiều người nói, micro xa.
+- Bộ nhận dạng trong trang (`app/static/asr/`): 18 test Node, 7 bước E2E `iphone-*`/`pwa-chuyen-sang-may` với mô hình đồ chơi, 1 bước với mô hình thật và giọng người thật, workflow iOS Safari trên iPhone giả lập; kiểm tay thêm bằng WebKitGTK giả iPhone: còn thiếu iPhone thật, tiếng họp thật nhiều người nói, micro xa.
 - Whisper thật, Ollama thật: chưa kiểm.
 
 ## Việc còn treo
@@ -60,6 +60,9 @@
 ## Ghi nhanh
 - WebKitGTK (`webkit2gtk-driver` + selenium + xvfb) chạy được bản PWA với user agent iPhone: bắt lỗi riêng của WebKit mà Chromium không có, không cần máy Mac.
 - Đo ngưỡng cắt đoạn/ngắt câu của bộ nhận dạng trên giọng thật (FLEURS `vi_vn`, tập dev) chứ đừng chỉnh theo mô hình đồ chơi: đồ chơi đúng 100% ở mọi ngưỡng.
+- Safari ở tab riêng tư, và mọi phiên do WebDriver mở, không cho cất `Blob` vào IndexedDB ("Error preparing Blob/File data"): kho phải có đường cất `ArrayBuffer` dự phòng (bước `iphone-tab-rieng-tu`).
+- File mp4 do `MediaRecorder` của WebKit ghi chỉ khai thời lượng khúc đầu (khoảng 1 giây) dù đủ tiếng: đừng lấy `audio.duration` thay cho thời lượng đã đo.
+- WebKit có thể dọn đối tượng `navigator.mediaDevices` rồi tạo lại, làm mất `getUserMedia` giả gắn trên nó: giữ một tham chiếu (`window.__md = navigator.mediaDevices`).
 - E2E chạy bốn phần song song làm lộ chỗ bài test không chờ đúng việc (bước `ket-qua`): sửa cách chờ, đừng tăng thời gian chờ.
 
 ## Nhật ký
@@ -68,4 +71,4 @@
 - 2026-11-14 | nhánh ccr-917aaad6-9ufq0r | nâng cấp (không phải lượt test-fix-bug): nói ra văn bản bằng nhận dạng của thiết bị, tóm tắt và sơ đồ tư duy bằng thuật toán, app chạy độc lập | pytest 100 → 118, E2E 20 → 31, thêm 18 test JVM cho Android | 2 lần đỏ trên CI do phông chữ khác máy phát triển (đã sửa ở `mindmap.js` và bài test)
 - 2026-11-14 | nhánh ccr-917aaad6-9ufq0r | thêm tính năng nhập bản ghi âm có sẵn (không cần AI): plugin Android/iOS nhận dạng từ file, Chrome nhận dạng từ MediaStreamTrack | pytest 120, E2E 34, JVM 41 | chưa thử trên máy thật
 - 2026-11-14 | nhánh ccr-917aaad6-9ufq0r | lượt test-fix-bug: nhập file, nhận dạng giọng nói, bộ máy không cần AI, giao diện điện thoại, plugin | pytest 120 → 122, E2E 34 → 38, JVM 41 → 42 | sửa 10 lỗi (3 cao) + 1 khẳng định lỏng | 1 lần đỏ trên CI do phông rộng hơn (lộ thêm lỗi nút không xuống dòng, đã sửa) | khoảng 1 giờ
-- 2026-12-30 | nhánh ccr-917aaad6-9ufq0r | sửa lỗi iPhone không nhận dạng được giọng nói, thêm nhập bản ghi âm trên iPhone: bản PWA mang theo bộ nhận dạng tiếng Việt chạy trong trang | pytest 127 → 133, E2E 39 → 46, thêm 18 test Node | sai 9% số từ trên 361 câu FLEURS | chưa thử trên iPhone thật
+- 2026-12-30 | nhánh ccr-917aaad6-9ufq0r | sửa lỗi iPhone không nhận dạng được giọng nói, thêm nhập bản ghi âm trên iPhone: bản PWA mang theo bộ nhận dạng tiếng Việt chạy trong trang | pytest 127 → 133, E2E 39 → 47, thêm 18 test Node | sai 9% số từ trên 361 câu FLEURS | sửa thêm: tab riêng tư không giữ được bản ghi âm, thời lượng hiện 00:00 khi tự bấm xử lý | chưa thử trên iPhone thật
