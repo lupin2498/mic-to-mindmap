@@ -1,0 +1,2171 @@
+diff --git a/app/heuristic.py b/app/heuristic.py
+index da9e97e..6e8ea06 100644
+--- a/app/heuristic.py
++++ b/app/heuristic.py
+@@ -9,20 +9,27 @@ import re
+ 
+ from .engine_data import DATA
+ from .mindmap import normalize_mindmap
++from .outline import announced_name, bare_words, cues_of, item_of, main_phrase, outline
+ from .textutil import (
+     COMPOUNDS,
+     CONJUNCTIONS,
+     DUE_RE,
+     GENERIC,
+     HONORIFICS,
++    KeyStats,
++    PAIRS,
+     STOPWORDS,
+     Sentence,
+     analyze_sentences,
+     build_index,
+     capitalize_first,
++    clause_scores,
+     contains_words,
++    digits_for_words,
++    edge_scores,
+     find_phrase,
+     is_word_char,
++    item_at,
+     keyphrase_stats,
+     match_at,
+     nfc,
+@@ -31,8 +38,10 @@ from .textutil import (
+     resolve_language,
+     round_half_up,
+     score_sentences,
++    segment,
+     segment_phrases,
+     strip_punct,
++    tokenize,
+     truncate,
+     ws_words,
+ )
+@@ -773,6 +782,9 @@ def strip_topic_marker(text: str) -> str:
+     return text
+ 
+ 
++_VERB_NEEDS_SUBJECT = {"is", "are", "was", "were", "has", "have", "had", "will", "can", "could", "would", "should", "là"}
++
++
+ def compress_leaf(cleaned: str, phrase_parts: list[str] | None = None, limit: int = LEAF_CHARS) -> str:
+     """Rút một câu thành nhãn ngắn cho nút lá: bỏ cụm từ khóa ở đầu khi tên nhánh đã nói thay ("Khách hàng đã phản hồi
+     tốt" dưới nhánh "Khách hàng" -> "Đã phản hồi tốt"), câu quá dài thì bỏ phần dẫn "về ... thì" rồi cắt gọn."""
+@@ -781,7 +793,8 @@ def compress_leaf(cleaned: str, phrase_parts: list[str] | None = None, limit: in
+         words = ws_words(text)
+         size = len(phrase_parts)
+         # chỉ bỏ khi sau cụm từ khóa là hư từ ("đã", "thì", "is"): nếu là danh từ thì cụm chưa hết ("dữ liệu bệnh nhân")
+-        if len(words) - size >= 3 and strip_punct(words[size]).lower() in STOPWORDS:
++        if len(words) - size >= 3 and strip_punct(words[size]).lower() in STOPWORDS \
++                and strip_punct(words[size]).lower() not in _VERB_NEEDS_SUBJECT:
+             ok = True
+             for k in range(size):
+                 if words[k].lower() != phrase_parts[k]:
+@@ -826,12 +839,16 @@ def topic_from_intro(sentences: list[Sentence]) -> str:
+     return ""
+ 
+ 
+-def suggest_title(keywords: list[str], sentences: list[Sentence]) -> str:
++def suggest_title(keywords: list[str], sentences: list[Sentence], names: set[str] | None = None) -> str:
+     """Tiêu đề gợi ý khi người dùng không đặt: chủ đề nêu ở câu mở đầu, không có thì hai cụm từ khóa đầu,
+     không có nữa thì câu đầu tiên."""
+     title = topic_from_intro(sentences)
+     if title:
+         return title
++    if len(sentences) >= 20:
++        title = main_phrase(sentences, names or set())
++        if title:
++            return truncate(title, TITLE_CHARS)
+     if keywords:
+         title = capitalize_first(keywords[0])
+         if len(keywords) > 1:
+@@ -844,13 +861,301 @@ def suggest_title(keywords: list[str], sentences: list[Sentence]) -> str:
+ 
+ 
+ # -------------------------------------------------------------- sơ đồ tư duy
+-def build_mindmap(title: str, labels: dict, sentences: list[Sentence], keywords: list[str], key_parts: dict,
++_TIDY_FILLERS = set(DATA["tidy_fillers"])
++_TIDY_KEEP = set(DATA["tidy_keep_cai"])
++_TIDY_DROP = _plain_index("tidy_drop")
++_TIDY_LEAD = _plain_index("tidy_lead")
++_TIDY_VERY = set(DATA["tidy_very"])
++NODE_CHARS = 64          # nhãn của một ý con: vừa hai dòng trên màn hình điện thoại
++NODE_WORDS = 5           # ngắn nhất khi cắt ở chỗ ngắt tự nhiên
++
++
++def tidy_spoken(text: str) -> str:
++    """Bỏ phần thừa của lời nói để nhãn trên sơ đồ gọn lại mà không đổi ý: từ đệm ("ờ", "ạ"), "cái" thừa, "rất là" -> "rất",
++    câu hỏi đuôi ("đúng không ạ"), từ nói lặp, từ nối ở đầu câu ("nên là", "và")."""
++    words = [w for w in ws_words(text) if strip_punct(w)]
++    low = [strip_punct(w).lower() for w in words]
++    n = len(words)
++    out: list[str] = []
++    i = 0
++    while i < n:
++        word = low[i]
++        size = match_at(low, i, _TIDY_DROP)
++        if size > 0:
++            i += size
++            continue
++        if word in _TIDY_FILLERS and not (i + 1 < n and (word + " " + low[i + 1]) in PAIRS):
++            i += 1
++            continue
++        if word == "cái" and i + 1 < n and low[i + 1] not in _TIDY_KEEP:
++            i += 1
++            continue
++        if word == "là" and i > 0 and low[i - 1] in _TIDY_VERY and i + 1 < n:
++            i += 1
++            continue
++        out.append(words[i])
++        # nói lặp 1-4 từ liền nhau: "liên quan đến liên quan đến", "không đáng kể không đáng kể"
++        for size in range(4, 0, -1):
++            if len(out) >= 2 * size:
++                same = True
++                for k in range(size):
++                    if strip_punct(out[len(out) - 1 - k]).lower() != strip_punct(out[len(out) - 1 - k - size]).lower():
++                        same = False
++                        break
++                if same and not (size == 1 and strip_punct(out[len(out) - 1]).lower() not in STUTTER):
++                    del out[len(out) - size:]
++                    break
++        i += 1
++    low = [strip_punct(w).lower() for w in out]
++    start = 0
++    for _ in range(4):
++        size = match_at(low, start, _TIDY_LEAD) if start < len(low) else 0
++        if size == 0 or len(low) - start - size < 4 or (size == 1 and (low[start] + " " + low[start + 1]) in COMPOUNDS):
++            break
++        start += size
++    return " ".join(out[start:])
++
++
++_CUT_CLAUSE = _plain_index("cut_before_clause")
++_CUT_PHRASE = _plain_index("cut_before_phrase")
++_THEME_LEAD = _plain_index("theme_lead")
++_THEME_BAD = set(DATA["theme_bad"])
++_ANAPHORA = _plain_index("leaf_anaphora")
++_CHATTER = _plain_index("leaf_chatter")
++THEME_WORDS = 7          # "X thì Y": X dài nhất
++
++
++def natural_cut(text: str, limit: int, spare: int = 14) -> str:
++    """Nhãn dài thì dừng trước một từ nối ("và", "nhưng", "để"...) sao cho phần giữ lại vẫn trọn ý; không có chỗ nào như vậy mới
++    cắt ngang và thêm "…"."""
++    if len(text) <= limit + spare:
++        return text
++    words = ws_words(text)
++    low = [strip_punct(w).lower() for w in words]
++    scores = clause_scores(words)
++    length = 0
++    best = 0
++    best_value = 0
++    for i in range(len(words) - 1):
++        length += len(words[i]) + (1 if i > 0 else 0)
++        if length > limit + spare:
++            break
++        k = i + 1
++        if k < NODE_WORDS or (low[i] + " " + low[k]) in PAIRS or low[i] in STOPWORDS:
++            continue
++        if words[i][-1:] in (",", ";"):
++            value = 40
++        elif match_at(low, k, _CUT_CLAUSE) > 0:
++            value = 30
++        elif match_at(low, k, _CUT_PHRASE) > 0:
++            value = 10
++        elif scores[k] >= 20:
++            value = 20
++        else:
++            continue
++        value += k
++        if value > best_value:
++            best, best_value = k, value
++    if best == 0:
++        return truncate(text, limit)
++    return strip_terminal(" ".join(words[:best]))
++
++
++_LOOSE_NOUNS = set(DATA["topic_loose_items"]) | set(DATA["topic_main_items"])
++
++
++def _item_label(text: str) -> str:
++    """"Cái ưu điểm thứ hai của nước hoa chiết đó chính là vì giá nó khá là rẻ" -> "Ưu điểm thứ hai: giá nó khá rẻ";
++    "còn một vấn đề nữa là tồn kho đang khá cao" -> "tồn kho đang khá cao" ("vấn đề", "cái" không nói lên gì)."""
++    words = [w for w in ws_words(text) if strip_punct(w)]
++    low = [strip_punct(w).lower() for w in words]
++    n = len(words)
++    for i in range(min(n, 8)):
++        size = item_at(low, i)
++        if size == 0:
++            continue
++        for j in range(i + size, min(n - 2, i + size + 14)):
++            if low[j] != "là" and not (low[j] in ("is", "are") and j == i + size):
++                continue
++            k = j + 1
++            while k < n - 2 and low[k] in ("vì", "về", "việc", "cái", "do", "ở", "là", "những", "các"):
++                k += 1
++            if n - k < 2:
++                return ""
++            rest = " ".join(words[k:])
++            noun = low[i] if low[i] in _LOOSE_NOUNS else low[i] + " " + low[min(i + 1, n - 1)]
++            if noun in _LOOSE_NOUNS:
++                return capitalize_first(rest) if n - k >= 4 else ""
++            return capitalize_first(" ".join([strip_punct(w) for w in words[i:i + size]])) + ": " + rest
++        return ""
++    return ""
++
++
++def _theme_label(text: str, parent: str) -> str:
++    """Câu tiếng Việt hay có dạng "đề thì thuyết": "Về vàng miếng thì cũng tăng 61%" -> "Vàng miếng: cũng tăng 61%". Phần đề trùng
++    tên nhánh hoặc bị nhắc lại ngay sau đó thì bỏ."""
++    words = [w for w in ws_words(text) if strip_punct(w)]
++    low = [strip_punct(w).lower() for w in words]
++    n = len(words)
++    start = match_at(low, 0, _THEME_LEAD)
++    if start >= n:
++        return ""
++    for i in range(start, min(n - 2, start + THEME_WORDS + 1)):
++        if low[i] == "thì":
++            if i == start:
++                return ""
++            real = False
++            for word in low[start:i]:
++                if word not in STOPWORDS and word not in GENERIC:
++                    real = True
++            if not real or (i - start == 1 and start == 0):
++                return ""
++            theme = " ".join(low[start:i])
++            rest = words[i + 1:]
++            if theme == parent or low[i + 1:i + 1 + i - start] == low[start:i]:
++                return capitalize_first(" ".join(rest)) if len(rest) >= 4 else ""
++            return capitalize_first(strip_terminal(" ".join(words[start:i]))) + ": " + " ".join(rest)
++        if low[i] in _THEME_BAD or words[i][-1:] in (",", ";", ":"):
++            return ""
++    return ""
++
++
++def _leaf(sentence: Sentence, syllables: list[str] | None = None) -> dict:
++    tidy = digits_for_words(tidy_spoken(sentence.text))
++    label = _item_label(tidy)
++    if not label:
++        label = _theme_label(clean_sentence(tidy), " ".join(syllables or []))
++    if label:
++        return {"title": natural_cut(strip_terminal(label), NODE_CHARS + 8), "children": []}
++    return {"title": natural_cut(compress_leaf(clean_sentence(tidy), syllables, 1000), NODE_CHARS), "children": []}
++
++
++def _fresh_words(sentence: Sentence, known: set[str]) -> int:
++    """Số từ nội dung của câu nằm ngoài tên bài và tên nhánh. Bằng 0 là câu dẫn chỉ nhắc lại tên ("thứ hai là vấn đề thanh toán"),
++    không cần làm ý con."""
++    fresh = 0
++    for word in sentence.cset:
++        if word not in GENERIC and word not in known:
++            fresh += 1
++    return fresh
++
++
++def _pick_leaves(part: list[Sentence], used: set[int], stats: KeyStats, limit: int, known: set[str]) -> list[Sentence]:
++    """Vài câu tiêu biểu nhất của một ý, theo đúng thứ tự nói. Ưu tiên câu nhiều từ riêng của ý đó, câu mở ý, câu nêu mục."""
++    local: dict[str, int] = {}
++    for s in part:
++        for word in s.content:
++            local[word] = local.get(word, 0) + 1
++    ranked: list[tuple[float, Sentence]] = []
++    for s in part:
++        if s.idx in used or s.ntok < 4 or s.greeting or s.question or s.repeat or _fresh_words(s, known) == 0:
++            continue
++        own = 0.0
++        seen: set[str] = set()
++        for word in s.content:
++            if word in seen or word in GENERIC:
++                continue
++            seen.add(word)
++            if local[word] >= 2:
++                own += local[word] / max(local[word], stats.count.get(word, 0))
++        value = s.score + own / math.sqrt(s.ntok)
++        bare = bare_words(s.text)
++        if item_of(bare)[0]:
++            value += 1.5        # "ưu điểm thứ hai là...": mục của liệt kê, đúng thứ cần giữ lại
++        elif "cont" in cues_of(bare):
++            value -= 0.1
++        elif match_at(bare, 0, _ANAPHORA) > 0:
++            value -= 0.4        # "nó rất là khó chịu": tách khỏi câu trước thì không ai hiểu "nó" là gì
++        for i in range(len(bare)):
++            if match_at(bare, i, _CHATTER) > 0:
++                value -= 0.8    # chào hỏi, xin đăng ký kênh
++                break
++        value += max(-60, min(0, edge_scores(bare))) / 100
++        if s.idx == part[0].idx:
++            value += 0.2
++        if s.idx < part[0].idx + 2 and _fresh_words(s, known) >= 3 and announced_name(s.text):
++            value += 0.6        # vừa nêu tên ý vừa nói luôn điều chính: "về ưu điểm thì nước hoa chiết có giá khá rẻ"
++        if len(bare) < 7 and not item_of(bare)[0]:
++            value -= 0.4        # mẩu câu cụt: "một chai nước hoa phun"
++        ranked.append((value, s))
++    ranked.sort(key=lambda pair: (-pair[0], pair[1].idx))
++    chosen: list[Sentence] = []
++    for _, s in ranked:
++        if len(chosen) >= limit:
++            break
++        double = False
++        for c in chosen:
++            if _similarity(s, c) >= 0.5:
++                double = True
++                break
++        if not double:
++            chosen.append(s)
++    chosen.sort(key=lambda s: s.idx)
++    return chosen
++
++
++TALK_SENTENCES = 20      # từ chừng này câu trở lên thì sơ đồ chỉ nhận quyết định, việc cần làm có dấu hiệu chắc chắn
++_NEVER_OWNER = set(DATA["owner_never"])
++_NOUN_BEFORE = set(DATA["decision_noun_before"])
++_MODAL_WORDS = {"phải", "cần", "sẽ", "nên", "cần phải", "sẽ phải", "hoàn thành", "must", "will", "should", "have to", "need to"}
++_AFTER_LOOSE = {"rồi", "không", "chưa", "nhé", "nha", "nhá", "ạ", "thì", "đúng", "của", "đâu", "của", "gì", "of"}
++
++
++def _firm_action(sentence: Sentence, item: dict) -> bool:
++    """Bài giảng, bài nói chuyện đầy câu có "phải", "cần", "hoàn thành" mà chẳng giao việc cho ai. Lên sơ đồ khi có hạn, có người
++    nhận, hoặc có ít nhất hai dấu hiệu giao việc."""
++    if item["due"]:
++        return True
++    words = sentence.words
++    strong, weak = _action_strength(words)
++    # "sẽ phải", "cần phải" chỉ là một dấu hiệu; phải có thêm động từ giao việc ("gửi", "chuẩn bị", "phụ trách")
++    verbs = 0
++    for i in range(len(words)):
++        if (match_at(words, i, _ACTION_STRONG) > 0 or match_at(words, i, _ACTION_WEAK) > 0) and match_at(words, i, _MODALS) == 0 \
++                and words[i] not in _MODAL_WORDS:
++            verbs += 1
++    asked = False
++    for word in words:
++        if word.split(" ")[0] in ("hãy", "nhớ", "đừng", "please", "remember"):
++            asked = True
++    if not asked:
++        for word in words[:4]:
++            if word.split(" ")[0] in ("nếu", "khi", "if", "when"):
++                return False    # "khi có bản thảo gửi đến thì chị phải đọc duyệt": kể việc thường làm, không giao việc
++    owner = ws_words(item["owner"].lower())
++    if owner and owner[len(owner) - 1] not in _NEVER_OWNER and (verbs > 0 or owner[0] in HONORIFICS):
++        return True
++    return strong >= 1 and verbs > 0 and strong + weak >= 2
++
++
++def _firm_decision(sentence: Sentence) -> bool:
++    """"Chúng ta thống nhất giảm giá" là quyết định; "cái khâu duyệt bản thảo", "quyết định của biên tập viên" chỉ là nhắc tới."""
++    words = sentence.words
++    n = len(words)
++    for i in range(n):
++        size = match_at(words, i, _DECISION)
++        if size == 0 or _negated(words, i, 2):
++            continue
++        if i > 0 and words[i - 1] in _NOUN_BEFORE:
++            continue
++        if i + size >= n or words[i + size].split(" ")[0] in _AFTER_LOOSE:
++            continue
++        if _preceded(words, i, 3, {"sẽ", "sẽ phải", "phải", "gần như", "tự", "will"}):
++            continue
++        return True
++    return False
++
++
++def build_mindmap(title: str, labels: dict, sentences: list[Sentence], keywords: list[str], stats: KeyStats,
+                   summary: list[Sentence], decisions: list[Sentence], actions: list[tuple[Sentence, dict]],
+-                  style: dict | None = None) -> dict:
+-    """Gốc -> các chủ đề (cụm từ khóa) -> ý ngắn; cộng nhánh Quyết định và Việc cần làm. Mỗi câu chỉ xuất hiện một lần."""
++                  style: dict | None = None, language: str = "vi", names: set[str] | None = None) -> dict:
++    """Gốc -> các ý theo mạch nói (outline.py) -> vài câu tiêu biểu của ý đó; cộng nhánh Quyết định và Việc cần làm."""
+     long_text = len(sentences) >= 60
+     max_topics = 8 if long_text else 6
+     max_leaves = 4 if long_text else 3
++    if len(sentences) >= TALK_SENTENCES:
++        decisions = [s for s in decisions if _firm_decision(s)]
++        actions = [pair for pair in actions if _firm_action(pair[0], pair[1])]
+     shown_decisions = decisions[:6]
+     shown_actions = actions[:6]
+     special = (1 if shown_decisions else 0) + (1 if shown_actions else 0)
+@@ -862,44 +1167,38 @@ def build_mindmap(title: str, labels: dict, sentences: list[Sentence], keywords:
+         used.add(s.idx)
+     for s, _ in shown_actions:
+         used.add(s.idx)
++    root = title or suggest_title(keywords, sentences, names) or labels["meeting"]
+     usable = 0
+     for s in sentences:
+         if s.ntok >= 4 and not s.greeting and not s.repeat:
+             usable += 1
++    branches: list[dict] = []
+     if usable < 6:
+-        max_topics = 0  # ghi chú vài câu: chia chủ đề chỉ làm rối, gom hết vào nhánh "Ý chính"
+-    topics: list[tuple[int, dict]] = []
+-    for keyword in keywords:
+-        if len(topics) >= max_topics:
+-            break
+-        parts = key_parts.get(keyword)
+-        if not parts:
+-            continue
+-        matches = [s for s in sentences if s.idx not in used and s.ntok >= 4 and not s.greeting and not s.question
+-                   and not s.repeat and contains_words(s.words, parts)]
+-        if not matches:
+-            continue
+-        matches.sort(key=lambda s: (-s.score, s.idx))
+-        picked = matches[:max_leaves]
+-        picked.sort(key=lambda s: s.idx)
+-        syllables = keyword.split(" ")
+-        leaves = []
+-        for s in picked:
+-            used.add(s.idx)
+-            leaves.append({"title": compress_leaf(clean_sentence(s.text), syllables), "children": []})
+-        topics.append((picked[0].idx, {"title": capitalize_first(keyword), "children": leaves}))
+-    # các chủ đề xếp theo thứ tự được nhắc tới trong buổi nói
+-    topics.sort(key=lambda item: item[0])
+-    branches = [branch for _, branch in topics]
+-    rest = [s for s in summary if s.idx not in used]
+-    if max_topics == 0:
++        # ghi chú vài câu: chia ý chỉ làm rối, gom hết vào nhánh "Ý chính"
+         rest = [s for s in sentences if s.idx not in used and s.ntok >= 2 and not s.greeting and not s.repeat]
+-    if rest:
+-        leaves = []
+-        for s in rest[:5]:
+-            used.add(s.idx)
+-            leaves.append({"title": compress_leaf(clean_sentence(s.text)), "children": []})
+-        branches.append({"title": labels["main"], "children": leaves})
++        if rest:
++            branches.append({"title": labels["main"], "children": [_leaf(s) for s in rest[:5]]})
++    else:
++        at_least = 4 if usable >= 40 else (3 if usable >= 14 else 2)
++        for topic in outline(sentences, stats, root, language, names or set(), min(at_least, max_topics), max_topics):
++            part = sentences[topic.start:topic.end]
++            known: set[str] = set()
++            for word in segment(tokenize(root + " " + topic.name))[0]:
++                known.add(word)
++            picked = _pick_leaves(part, used, stats, max_leaves, known)
++            if not picked:
++                # cả ý chỉ toàn quyết định, việc cần làm: vẫn phải có mặt trong sơ đồ
++                picked = _pick_leaves(part, set(), stats, max_leaves, known)
++            if not picked:
++                continue
++            name = topic.name
++            if topic.kind and not topic.given:
++                name = labels[topic.kind]
++            if not name:
++                name = truncate(strip_terminal(clean_sentence(picked[0].text)), 48)
++                picked = picked[1:]
++            syllables = name.lower().split(" ")
++            branches.append({"title": name, "children": [_leaf(s, syllables) for s in picked]})
+     if shown_decisions:
+         leaves = [{"title": compress_leaf(strip_decision_prefix(clean_sentence(s.text))), "children": []}
+                   for s in shown_decisions]
+@@ -911,7 +1210,6 @@ def build_mindmap(title: str, labels: dict, sentences: list[Sentence], keywords:
+             label = truncate(item["task"], 60) + ((" (" + meta + ")") if meta else "")
+             leaves.append({"title": label, "children": []})
+         branches.append({"title": labels["actions"], "children": leaves})
+-    root = title or suggest_title(keywords, sentences) or labels["meeting"]
+     return normalize_mindmap({"title": root, "children": branches}, root_title=root)
+ 
+ 
+@@ -938,7 +1236,7 @@ def title_for(transcript: str, language: str = "vi") -> str:
+     lang = resolve_language(language, transcript)
+     sentences = analyze_sentences(transcript)
+     names = classify(sentences, [])
+-    return suggest_title(pick_keywords(keyphrase_stats(sentences), "", lang, 3, names), sentences)
++    return suggest_title(pick_keywords(keyphrase_stats(sentences), "", lang, 3, names), sentences, names)
+ 
+ 
+ def analyze_heuristic(transcript: str, title: str = "", participants: list[str] | None = None,
+@@ -958,8 +1256,8 @@ def analyze_heuristic(transcript: str, title: str = "", participants: list[str]
+     summary = _dedupe([truncate(clean_sentence(s.text), SUMMARY_CHARS) for s in chosen])
+     decisions = extract_decisions(sentences)
+     actions = extract_action_items(sentences, 12 if len(sentences) >= 60 else 8)
+-    mindmap = build_mindmap(title, labels, sentences, keywords, stats.parts, chosen, [s for s, _ in decisions],
+-                            actions, style)
++    mindmap = build_mindmap(title, labels, sentences, keywords, stats, chosen, [s for s, _ in decisions],
++                            actions, style, lang, names)
+     return {
+         "summary": summary,
+         "decisions": [text for _, text in decisions],
+diff --git a/app/outline.py b/app/outline.py
+new file mode 100644
+index 0000000..12c3684
+--- /dev/null
++++ b/app/outline.py
+@@ -0,0 +1,808 @@
++"""Chia bản ghi thành từng Ý theo mạch nói, rồi đặt tên cho mỗi ý: khung của sơ đồ tư duy.
++
++Một ranh giới giữa hai câu được coi là chỗ sang ý mới khi cộng các dấu hiệu lại thì "đáng" hơn là nói tiếp:
++  1. từ ngữ: hai bên dùng vốn từ khác nhau (mô hình của Utiyama & Isahara 2001, giải bằng quy hoạch động nên các ranh
++     giới được chọn cùng lúc cho cả bài, không phải xét từng chỗ một);
++  2. quãng dừng: người nói nghỉ lâu hơn hẳn nhịp thường của chính họ (bản ghi mang theo dưới dạng xuống dòng, dòng trống);
++  3. lời dẫn sang ý: "tiếp theo", "về phần...", "vấn đề thứ hai"...;
++  4. lời nói tiếp ý cũ: "vì vậy", "điều này", "nó"... thì gần như chắc chắn chưa sang ý mới.
++Không dấu hiệu nào là bắt buộc: bản ghi không có quãng dừng (dán văn bản vào) vẫn chia được bằng các dấu hiệu còn lại.
++
++Bản JavaScript tương ứng nằm trong app/static/engine.js; mọi phép tính dùng số nguyên (log làm tròn theo UNIT) để hai
++bên cho cùng kết quả tuyệt đối."""
++from __future__ import annotations
++
++import math
++
++from .engine_data import DATA
++from .textutil import (COMPOUNDS, GENERIC, PAIRS, STOPWORDS, KeyStats, digits_for_words, Sentence, build_index, capitalize_first, find_phrase, item_at, keyphrase_stats,
++                       match_at, pick_keywords, segment, shift_at, strip_punct, tokenize, truncate, ws_words)
++
++UNIT = 4096          # 1 đơn vị log tự nhiên
++CAP = 240            # một ý dài nhất chừng này câu
++STEM = 6             # từ không dấu dài hơn chừng này chữ cái thì so theo phần đầu ("organize", "organization")
++CUE_REACH = 12       # lời dẫn sang ý phải nằm trong chừng này từ đầu câu
++# trọng số các dấu hiệu (đơn vị log), chỉnh trên lời nói thật
++WEIGHTS = {
++    "split": 0.6,      # giá của mỗi lần tách, nhân với log(số từ nội dung)
++    "short": 12.0,     # thêm giá cho ý quá ngắn, giảm dần tới 0 khi đủ LEAST từ
++    "blank": 3.0,      # có dòng trống: nghỉ rất lâu
++    "line": 1.5,       # xuống dòng: nghỉ lâu hơn thường
++    "main": 5.0,       # "vấn đề thứ hai", "phần 3"
++    "shift": 3.0,      # "chuyển sang", "còn về"
++    "ask": 5.0,        # "vậy thì nhược điểm là gì"
++    "open": 3.0,       # câu mở bằng "tiếp theo", "đầu tiên"
++    "sub": 0.0,        # "ưu điểm thứ hai": mục con của ý đang nói, không tính là sang ý cũng không cản
++    "agenda": -3.0,    # mục lục đọc ở đầu bài: "bài gồm ba phần: một là..., hai là..."
++    "answer": -1.5,    # câu ngay sau câu hỏi: là câu trả lời
++    "cont": -5.0,      # câu mở bằng lời nói tiếp ý cũ
++}
++LEAST = 60           # số từ tối thiểu nên có của một ý
++
++
++def _phrases(key: str) -> dict[str, list[list[str]]]:
++    return build_index([phrase.split(" ") for phrase in DATA[key]])
++
++
++_OPENERS = _phrases("topic_openers")
++_CONTINUERS = _phrases("topic_continuers")
++_LEAD = _phrases("lead_fillers")
++_SHIFTS = _phrases("topic_shifts")
++_ITEMS = _phrases("topic_items")
++_NUMBERED = _phrases("topic_numbered")
++_FIRST = _phrases("topic_first")
++_ASK_LEADS = _phrases("topic_ask_leads")
++_ASK_ENDS = _phrases("topic_ask_ends")
++_QUESTIONS = _phrases("topic_questions")
++_BARE_FIRST = _phrases("topic_bare_first")
++_BARE_NEXT = _phrases("topic_bare_next")
++_MAIN_ITEMS = set(DATA["topic_main_items"])
++_LOOSE_ITEMS = set(DATA["topic_loose_items"])
++
++
++def _ilog(value: float) -> int:
++    return int(math.floor(math.log(value) * UNIT + 0.5))
++
++
++def bare_words(text: str) -> list[str]:
++    """Các từ tách theo khoảng trắng, viết thường, bỏ dấu câu dính ở hai đầu."""
++    out = []
++    for word in ws_words(text):
++        bare = strip_punct(word).lower()
++        if bare:
++            out.append(bare)
++    return out
++
++
++def _strip_lead(bare: list[str]) -> int:
++    """Vị trí từ đầu tiên không phải từ đệm ("à", "rồi", "thì")."""
++    i = 0
++    for _ in range(4):
++        if i >= len(bare):
++            break
++        size = match_at(bare, i, _LEAD)
++        if size == 0:
++            break
++        i += size
++    return i
++
++
++def _asks(bare: list[str]) -> bool:
++    """Người nói tự nêu câu hỏi để vào ý: "vậy thì nhược điểm của X là gì", "thế nào là X", "có nên mua X hay không"."""
++    n = len(bare)
++    start = 0
++    size = match_at(bare, 0, _ASK_LEADS) if n else 0
++    if size > 0:
++        start = size
++    if start >= n:
++        return False
++    if match_at(bare, start, _QUESTIONS) > 0:
++        return True
++    if size == 0:
++        return False
++    for i in range(start + 1, min(n, start + 20)):
++        if match_at(bare, i, _ASK_ENDS) > 0:
++            return True
++    return False
++
++
++def cues_of(bare: list[str]) -> list[str]:
++    """Các dấu hiệu ở đầu câu, cộng dồn được: "shift" (chuyển sang, còn về), "ask" (tự hỏi để vào ý), "open" (mở câu bằng "tiếp theo",
++    "về..."); hoặc "cont" (mở câu bằng lời nói tiếp ý cũ: "vì vậy", "nó")."""
++    n = len(bare)
++    cues: list[str] = []
++    for i in range(min(n, CUE_REACH)):
++        if match_at(bare, i, _SHIFTS) > 0 and not (i > 0 and (bare[i - 1] + " " + bare[i]) in COMPOUNDS):
++            cues.append("shift")
++            break
++    if _asks(bare):
++        cues.append("ask")
++    i = 0
++    for _ in range(4):
++        if i >= n:
++            break
++        if match_at(bare, i, _OPENERS) > 0:
++            cues.append("open")
++            break
++        if match_at(bare, i, _CONTINUERS) > 0:
++            if not cues:
++                cues.append("cont")
++            break
++        size = match_at(bare, i, _LEAD)
++        if size == 0:
++            break
++        i += size
++    return cues
++
++
++def item_of(bare: list[str]) -> tuple[str, bool]:
++    """Mục của một liệt kê nêu ở đầu câu: (danh từ, có phải mục đầu tiên). "cái ưu điểm thứ hai là..." -> ("ưu điểm", False);
++    "thứ hai là..." không có danh từ thì dùng chữ "thứ"."""
++    n = len(bare)
++    for i in range(min(n, CUE_REACH)):
++        size = item_at(bare, i)
++        if size == 0:
++            continue
++        noun = match_at(bare, i, _ITEMS)
++        if noun == 0 or noun >= size:
++            noun = match_at(bare, i, _NUMBERED)
++        return " ".join(bare[i:i + noun]), match_at(bare, i + noun, _FIRST) > 0
++    start = _strip_lead(bare)
++    if start < n:
++        if match_at(bare, start, _BARE_FIRST) > 0:
++            return "thứ", True
++        if match_at(bare, start, _BARE_NEXT) > 0:
++            return "thứ", False
++    return "", False
++
++
++def _items_inside(bare: list[str]) -> int:
++    """Số mục đánh số nêu trong cùng một câu: "phần một đọc, phần hai trả lời câu hỏi, cuối cùng là phần ba" -> 3."""
++    count = 0
++    i = 0
++    while i < len(bare):
++        size = item_at(bare, i)
++        if size > 0:
++            count += 1
++            i += size
++        else:
++            i += 1
++    return count
++
++
++def topic_cues(sentences: list[Sentence]) -> list[list[str]]:
++    """Dấu hiệu trước từng câu, xét cả bài. Một liệt kê trải gần hết bài ("vấn đề thứ nhất... thứ tư") thì mỗi mục là một ý lớn
++    ("main"); liệt kê gọn trong một đoạn ("ưu điểm thứ hai", "câu hỏi thứ ba") thì mục sau vẫn thuộc ý đang nói ("sub").
++    Mục lục đọc ở đầu bài ("bài gồm ba phần: một là..., hai là...") không phải là chỗ sang ý."""
++    n = len(sentences)
++    cues: list[list[str]] = []
++    items: list[tuple[int, str, bool]] = []
++    for i in range(n):
++        bare = bare_words(sentences[i].text)
++        if _items_inside(bare) >= 3:
++            cues.append(["agenda"])
++            continue
++        cues.append(cues_of(bare))
++        noun, first = item_of(bare)
++        if noun:
++            items.append((i, noun, first))
++    # gom các mục liền nhau thành từng liệt kê
++    runs: list[list[int]] = []
++    kind = ""
++    for k in range(len(items)):
++        _, noun, first = items[k]
++        loose = noun in _LOOSE_ITEMS
++        if not runs or first or (not loose and kind and noun != kind):
++            runs.append([])
++            kind = ""
++        if not loose:
++            kind = noun
++        runs[-1].append(k)
++    for run in runs:
++        first_at = items[run[0]][0]
++        last_at = items[run[len(run) - 1]][0]
++        wide = len(run) >= 2 and (last_at - first_at) * 2 >= n
++        agenda = len(run) >= 2 and first_at * 5 < n and last_at - first_at <= 2 * len(run) and n >= 12
++        for k in run:
++            i, noun, first = items[k]
++            if agenda:
++                cues[i] = ["agenda"]
++            elif wide or noun in _MAIN_ITEMS:
++                cues[i] = ["main"]
++            elif first:
++                cues[i] = [c for c in cues[i] if c != "cont" and (c != "open" or i * 5 < n)]
++            else:
++                cues[i] = ["sub"]
++    for i in range(1, n):
++        if sentences[i - 1].question:
++            cues[i].append("answer")
++    return cues
++
++
++def cohesion_words(sentence: Sentence) -> list[str]:
++    """Các từ dùng để so vốn từ giữa hai đoạn: từ nội dung (bỏ từ quá chung) và các cặp từ nội dung đứng liền nhau."""
++    out: list[str] = []
++    previous = ""
++    for k in range(len(sentence.words)):
++        word = sentence.words[k]
++        if not sentence.flags[k] or word in GENERIC:
++            previous = ""
++            continue
++        if len(word) > STEM and " " not in word and word.isascii():
++            word = word[:STEM]
++        out.append(word)
++        if previous:
++            out.append(previous + "_" + word)
++        previous = word
++    return out
++
++
++def topic_costs(units: list[list[str]]) -> tuple[list[list[int]], int]:
++    """costs[i][k]: giá gộp các câu i..i+k vào một ý, càng dùng lại từ của nhau thì càng rẻ. Kèm log của tổng số từ."""
++    n = len(units)
++    vocabulary: set[str] = set()
++    total = 0
++    for unit in units:
++        total += len(unit)
++        for word in unit:
++            vocabulary.add(word)
++    size = len(vocabulary)
++    logs = [0]
++    for value in range(1, total + size + 3):
++        logs.append(_ilog(value))
++    costs: list[list[int]] = []
++    for i in range(n):
++        freq: dict[str, int] = {}
++        count = 0
++        saved = 0
++        row: list[int] = []
++        for j in range(i, min(n, i + CAP)):
++            for word in units[j]:
++                seen = freq.get(word, 0)
++                saved += (seen + 1) * logs[seen + 2] - seen * logs[seen + 1]
++                freq[word] = seen + 1
++                count += 1
++            # chỉ tính một nửa: từ trong lời nói lặp theo cụm nên bằng chứng từ ngữ luôn bị thổi phồng so với lời dẫn, quãng dừng
++            row.append((count * logs[count + size] - saved) // 2 if count else 0)
++        costs.append(row)
++    return costs, logs[max(2, total)]
++
++
++def boundary_prices(gaps: list[int], cues: list[list[str]], log_total: int) -> list[int]:
++    """Giá đặt ranh giới trước từng câu: giá chung trừ đi các dấu hiệu sang ý mới, cộng thêm dấu hiệu nói tiếp."""
++    n = len(gaps)
++    base = int(math.floor(WEIGHTS["split"] * log_total + 0.5))
++    said = [0] * n
++    for i in range(n):
++        for cue in cues[i]:
++            said[i] += int(WEIGHTS[cue] * UNIT)
++    price = [0] * n
++    for i in range(1, n):
++        cost = base - said[i]
++        if gaps[i] >= 2:
++            cost -= int(WEIGHTS["blank"] * UNIT)
++        elif gaps[i] == 1:
++            cost -= int(WEIGHTS["line"] * UNIT)
++        if said[i] > 0 and i + 1 < n and said[i + 1] > 0:
++            cost -= said[i + 1] // 2    # lời dẫn kéo sang câu sau: "có những ưu điểm gì? | Đầu tiên về ưu điểm..."
++        price[i] = cost
++    return price
++
++
++def add_short_costs(costs: list[list[int]], sizes: list[int]) -> None:
++    """Cộng giá phạt vào các ý quá ngắn (dưới LEAST từ). sizes: số từ của từng câu."""
++    whole = int(WEIGHTS["short"] * UNIT)
++    for i in range(len(costs)):
++        count = 0
++        for k in range(len(costs[i])):
++            count += sizes[i + k]
++            if count >= LEAST:
++                break
++            costs[i][k] += whole * (LEAST - count) // LEAST
++
++
++def best_split(costs: list[list[int]], price: list[int]) -> list[int]:
++    """Cách chia rẻ nhất: vị trí câu mở đầu của từng ý (luôn bắt đầu bằng 0)."""
++    n = len(costs)
++    best: list[int | None] = [None] * (n + 1)
++    back = [0] * (n + 1)
++    best[0] = 0
++    for i in range(n):
++        start = best[i] + price[i]
++        row = costs[i]
++        for k in range(len(row)):
++            value = start + row[k]
++            end = i + k + 1
++            if best[end] is None or value < best[end]:
++                best[end] = value
++                back[end] = i
++    cuts: list[int] = []
++    j = n
++    while j > 0:
++        j = back[j]
++        cuts.append(j)
++    cuts.reverse()
++    return cuts
++
++
++def best_split_into(costs: list[list[int]], price: list[int], pieces: int) -> list[int]:
++    """Cách chia rẻ nhất với đúng `pieces` ý."""
++    n = len(costs)
++    previous: list[int | None] = [None] * (n + 1)
++    previous[0] = 0
++    backs: list[list[int]] = []
++    for _ in range(pieces):
++        current: list[int | None] = [None] * (n + 1)
++        back = [0] * (n + 1)
++        for i in range(n):
++            if previous[i] is None:
++                continue
++            start = previous[i] + price[i]
++            row = costs[i]
++            for k in range(len(row)):
++                value = start + row[k]
++                end = i + k + 1
++                if current[end] is None or value < current[end]:
++                    current[end] = value
++                    back[end] = i
++        backs.append(back)
++        previous = current
++    if previous[n] is None:      # dài quá CAP * pieces câu: đành để nguyên cách chia mịn hơn
++        return best_split(costs, price)
++    cuts: list[int] = []
++    j = n
++    for k in range(pieces - 1, -1, -1):
++        j = backs[k][j]
++        cuts.append(j)
++    cuts.reverse()
++    return cuts
++
++
++class Splitter:
++    """Chia bài thành các ý. Giữ lại bảng giá để chia lại được sau khi bỏ một ranh giới."""
++
++    def __init__(self, sentences: list[Sentence], cues: list[list[str]]):
++        self.n = len(sentences)
++        self.costs, log_total = topic_costs([cohesion_words(s) for s in sentences])
++        add_short_costs(self.costs, [s.ntok for s in sentences])
++        self.price = boundary_prices([s.gap for s in sentences], cues, log_total)
++
++    def split(self, at_least: int, at_most: int) -> list[int]:
++        """Vị trí câu mở đầu của từng ý, số ý nằm trong khoảng cho trước."""
++        if self.n == 0:
++            return []
++        at_most = min(at_most, self.n)
++        if at_most < 2:
++            return [0]
++        cuts = best_split(self.costs, self.price)
++        if len(cuts) > at_most:
++            cuts = best_split_into(self.costs, self.price, at_most)
++        elif len(cuts) < min(at_least, at_most):
++            cuts = best_split_into(self.costs, self.price, min(at_least, at_most))
++        return cuts
++
++
++def split_topics(sentences: list[Sentence], cues: list[list[str]], at_least: int, at_most: int) -> list[int]:
++    return Splitter(sentences, cues).split(at_least, at_most)
++
++
++# ------------------------------------------------------------ đặt tên cho ý
++_NAMERS = _phrases("topic_namers")
++_NAME_SKIP = _phrases("topic_name_skip")
++_NAME_STOPS = _phrases("topic_name_stops")
++_QUESTION_ENDS = _phrases("topic_question_ends")
++_WHAT_ABOUT = _phrases("topic_what_about")
++_WHAT_ENDS = _phrases("topic_what_ends")
++_NAME_TAIL = set(DATA["topic_name_tail"])
++_OPENING = _phrases("topic_opening")
++_CLOSING = _phrases("topic_closing")
++_NAME_HEADS = set(DATA["topic_name_heads"])
++_NAME_BAD = set(DATA["topic_name_bad"])
++_DIGITS = {"không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "bẩy", "tám", "chín", "mười", "mốt", "tư", "lăm"}
++_ABOUT_LEAD = {"đó", "thì", "còn", "rồi", "và", "à", "ờ", "ừ", "vâng", "dạ", "ok", "thế", "vậy", "tiếp", "theo", "đầu", "tiên", "nữa",
++               "hai", "ba", "tư", "thứ", "chút", "riêng", "cuối", "cùng"}
++NAME_WORDS = 8       # tên lấy từ lời dẫn dài nhất chừng này từ
++NAME_REACH = 18      # lời dẫn phải nằm trong chừng này từ đầu câu
++NAME_CHARS = 48
++
++
++def _good_name(text: str) -> str:
++    """Tên dùng được phải có ít nhất một từ nội dung không quá chung ("vấn đề", "phần" thì không nói lên gì)."""
++    if text.lower() in _NAME_BAD:
++        return ""
++    words, flags = segment(tokenize(text))
++    for k in range(len(words)):
++        if flags[k] and words[k] not in GENERIC and len(words[k]) > 1:
++            return truncate(capitalize_first(text), NAME_CHARS)
++    return ""
++
++
++def _take_name(words: list[str], low: list[str], j: int) -> str:
++    """Cụm từ gọi tên ý bắt đầu tại j: bỏ các từ dẫn còn lại ("cái", "phần thứ hai", "là"), lấy tới từ dừng đầu tiên."""
++    n = len(words)
++    while j < n:
++        step = match_at(low, j, _NAMERS)
++        if step == 0:
++            step = match_at(low, j, _NAME_SKIP)
++        if step == 0:
++            break
++        j += step
++    end = j
++    while end < n and (end - j < NAME_WORDS or (end - j < NAME_WORDS + 4 and low[end] in _DIGITS and low[end - 1] in _DIGITS)):
++        # từ dừng, trừ khi nó là nửa sau của một từ ghép ("thực | hiện") hay chữ số ("hai | không | hai hai")
++        if match_at(low, end, _NAME_STOPS) > 0 and not (end > j and (
++                (low[end - 1] + " " + low[end]) in COMPOUNDS
++                or (low[end] == "không" and low[end - 1] in _DIGITS and end + 1 < n and low[end + 1] in _DIGITS))):
++            break
++        end += 1
++        if words[end - 1][-1:] in (",", ";", ":", ".", "!", "?"):
++            break
++    while end > j and low[end - 1] in _NAME_TAIL:
++        end -= 1
++    if end == j:
++        return ""
++    if end - j == 1 and " " not in low[j]:
++        # một âm tiết thì chưa thành tên: lấy lại danh từ vừa bỏ ("phần đọc"), không có thì thôi
++        if j > 0 and low[j - 1] in _NAME_HEADS:
++            return capitalize_first(low[j - 1] + " " + strip_punct(words[j]))
++        if len(low[j]) < 5:
++            return ""
++    return _good_name(" ".join([strip_punct(w) for w in words[j:end]]))
++
++
++def announced_name(text: str) -> str:
++    """Tên ý mà chính người nói nêu ra ở đầu câu:
++      "tiếp theo là về kết quả kinh doanh quý 1 thì..."      -> "Kết quả kinh doanh quý 1"
++      "vấn đề thứ hai mình muốn nói là chi phí vận chuyển"   -> "Chi phí vận chuyển"
++      "thế thì nhược điểm của nước hoa chiết là gì"          -> "Nhược điểm của nước hoa chiết"
++      "vậy có nên mua nước hoa chiết hay không"              -> "Có nên mua nước hoa chiết"
++    Không nêu rõ thì trả về chuỗi rỗng."""
++    words = [w for w in ws_words(text) if strip_punct(w)]
++    low = [strip_punct(w).lower() for w in words]
++    n = len(words)
++    reach = min(n, NAME_REACH)
++    # câu hỏi người nói tự nêu
++    for i in range(reach):
++        size = match_at(low, i, _QUESTIONS)
++        if size > 0:
++            end = i + size
++            while end < n and end - i < 11 and match_at(low, end, _QUESTION_ENDS) == 0 and low[end] not in ("thì", "vậy", "ạ"):
++                end += 1
++                if words[end - 1][-1:] in ("?", ",", ".", ";"):
++                    break
++            if end - i > size and end - i < 11:
++                name = _good_name(" ".join([strip_punct(w) for w in words[i:end]]))
++                if name:
++                    return name
++        if i > 1 and low[i - 1] == "là" and low[i] == "gì":
++            start = 0
++            while start < i - 1:
++                step = match_at(low, start, _LEAD)
++                if step == 0:
++                    break
++                start += step
++            if start < i - 1 and low[start] in ("còn", "từ", "cái"):
++                start += 1
++            if 2 <= i - 1 - start <= 9 and item_at(low, start) == 0:
++                name = _good_name(" ".join([strip_punct(w) for w in words[start:i - 1]]))
++                if name:
++                    return name
++    for i in range(min(n, 4)):
++        size = match_at(low, i, _WHAT_ABOUT)
++        if size == 0:
++            continue
++        for j in range(i + size + 1, min(n, i + size + 10)):
++            if match_at(low, j, _WHAT_ENDS) > 0:
++                name = _good_name(" ".join([strip_punct(w) for w in words[i + size:j]]))
++                if name:
++                    return name
++                break
++        break
++    i = 0
++    while i < reach:
++        size = item_at(low, i)
++        if size > 0:
++            # "điểm thứ hai (mà mình muốn nói tới) là ...": tên nằm sau chữ "là"
++            for j in range(i + size, min(n, i + size + 10)):
++                if low[j] in ("là", "về"):
++                    name = _take_name(words, low, j + 1)
++                    if name:
++                        return name
++                    break
++            i += size
++            continue
++        size = match_at(low, i, _NAMERS)
++        if size == 0 and low[i] == "về" and (i == 0 or low[i - 1] in _ABOUT_LEAD):
++            size = 1        # "về quản trị công ty thì...", nhưng không phải "quay về nhà"
++        if size > 0:
++            name = _take_name(words, low, i + size)
++            if name:
++                return name
++            i += size
++            continue
++        i += 1
++    return ""
++
++
++PHRASE_WORDS = 6
++_INNER = set(DATA["phrase_inner"])
++_HEADS = set(DATA["phrase_heads"])
++_WEAK = set(DATA["phrase_weak"])
++_OPEN_END = set(DATA["phrase_open_end"])
++
++
++def phrase_counts(sentences: list[Sentence]) -> dict[str, int]:
++    """Đếm các cụm 2 đến PHRASE_WORDS âm tiết đứng liền nhau: hai đầu là từ nội dung, giữa cụm được có "của", "đến", "và"...;
++    không cắt đôi từ ghép ("mâu thuẫn giữa các biên tập | viên")."""
++    counts: dict[str, int] = {}
++    for s in sentences:
++        raw = ws_words(s.text)
++        low = [strip_punct(w).lower() for w in raw]
++        n = len(low)
++        pairs = [i + 1 < n and (low[i] + " " + low[i + 1]) in PAIRS for i in range(n)]
++        ok = []
++        for i in range(n):
++            w = low[i]
++            bound = pairs[i] or (i > 0 and pairs[i - 1])      # "tư duy": "tư" ở đây không phải là số bốn
++            ok.append(w != "" and w not in STOPWORDS and not w.isdigit() and (w not in _DIGITS or bound))
++        for i in range(n):
++            if not ok[i] or (i > 0 and pairs[i - 1] and not pairs[i]):
++                continue
++            phrase = low[i]
++            for j in range(i + 1, min(n, i + PHRASE_WORDS)):
++                if raw[j - 1][-1:] in (",", ";", ":", ".", "!", "?"):
++                    break
++                if not ok[j] and low[j] not in _INNER and not (pairs[j] and ok[j + 1]):
++                    break           # "kế hoạch ra mắt": "ra" thuộc từ "ra mắt" nên vẫn nằm trong cụm
++                phrase += " " + low[j]
++                if ok[j] and not (pairs[j] and not pairs[j - 1]) and (low[j] not in _OPEN_END or pairs[j - 1]):
++                    counts[phrase] = counts.get(phrase, 0) + 1
++    return counts
++
++
++def phrase_values(counts: dict[str, int]) -> dict[str, int]:
++    """Độ "thành cụm" theo C-value (Frantzi & Ananiadou 2000): cụm càng dài và càng hay gặp càng cao, trừ đi những lần nó chỉ là một
++    mảnh của cụm dài hơn ("phát huy tác" trong "phát huy tác dụng" thì bằng 0)."""
++    inside: dict[str, list[int]] = {}
++    for phrase, count in counts.items():
++        if count < 2:
++            continue
++        words = phrase.split(" ")
++        size = len(words)
++        for i in range(size - 1):
++            for j in range(i + 2, size + 1):
++                if j - i == size:
++                    continue
++                part = " ".join(words[i:j])
++                if part in counts:
++                    entry = inside.setdefault(part, [0, 0])
++                    entry[0] += count
++                    entry[1] += 1
++    values: dict[str, int] = {}
++    for phrase, count in counts.items():
++        if count < 2:
++            continue
++        weight = _ilog(phrase.count(" ") + 1)
++        entry = inside.get(phrase)
++        if entry is None:
++            values[phrase] = weight * count
++        else:
++            values[phrase] = max(0, weight * (count * entry[1] - entry[0]) // entry[1])
++    return values
++
++
++def _with_head(phrase: str, sentences: list[Sentence]) -> str:
++    """Ghép lại danh từ chỉ loại hầu như luôn đi trước cụm: "đường đến trường" -> "con đường đến trường"."""
++    words = phrase.split(" ")
++    size = len(words)
++    total = 0
++    before: dict[str, int] = {}
++    for s in sentences:
++        low = bare_words(s.text)
++        for i in range(len(low) - size + 1):
++            if low[i:i + size] == words:
++                total += 1
++                if i > 0 and low[i - 1] in _HEADS:
++                    before[low[i - 1]] = before.get(low[i - 1], 0) + 1
++    for head, count in before.items():
++        if count * 4 >= total * 3:
++            return head + " " + phrase
++    return phrase
++
++
++def _name_words(phrase: str) -> list[str]:
++    return segment(tokenize(phrase))[0]
++
++
++def phrase_name(part: list[Sentence], whole: dict[str, int], names: set[str], taken: set[str], floor: int = 0) -> str:
++    """Cụm từ riêng của một ý: thành cụm, hay nhắc ở đây mà ít nhắc ở các ý khác."""
++    counts = phrase_counts(part)
++    opening = " " + " ".join([" ".join(bare_words(s.text)) for s in part[:2]]) + " "
++    often: dict[str, int] = {}
++    for s in part:
++        for word in s.content:
++            often[word] = often.get(word, 0) + 1
++    best = ""
++    best_value = 0
++    for phrase, value in phrase_values(counts).items():
++        if phrase in _WEAK or phrase in _NAME_BAD or value <= 0:
++            continue
++        fresh = False
++        real = False
++        person = False
++        for word in _name_words(phrase):
++            if word in names:
++                person = True
++            if word in GENERIC or word in STOPWORDS or word in _WEAK:
++                continue
++            real = True
++            if word not in taken:
++                fresh = True
++        if not fresh or not real or person:
++            continue
++        value = value * counts[phrase] // max(counts[phrase], whole.get(phrase, 0))
++        if (" " + phrase + " ") in opening:
++            value = value * 13 // 10
++        for word in _name_words(phrase):
++            if word not in GENERIC:
++                value += 8 * min(12, often.get(word, 0))    # hòa điểm thì nghiêng về cụm có từ hay nhắc hơn
++        if value > best_value:
++            best, best_value = phrase, value
++    if best_value < max(floor, 2 * _ilog(2) * 8 // 10):       # gần như không nhắc lại, hoặc ý nào cũng nhắc
++        return ""
++    return capitalize_first(_with_head(best, part))
++
++
++def distinctive_name(part: list[Sentence], total: KeyStats, language: str, names: set[str], taken: set[str]) -> str:
++    """Từ khóa riêng của ý này (dùng khi không có cụm nhiều âm tiết nào nổi bật). taken: từ đã nằm trong tên bài, tên ý khác."""
++    local = keyphrase_stats(part)
++    early: set[str] = set()
++    for s in part[:2]:
++        for word in s.content:
++            early.add(word)
++    best = ""
++    best_value = 0.0
++    for phrase in pick_keywords(local, "", language, 12, names):
++        parts = local.parts[phrase]
++        fresh = False
++        for word in parts:
++            if word not in taken and word not in GENERIC:
++                fresh = True
++        if not fresh or phrase in _WEAK or phrase in _NAME_BAD:
++            continue
++        here = local.count[phrase]
++        if len(parts) == 1 and " " not in phrase and (here < 4 and not phrase.isascii() or len(phrase) < 4):
++            continue        # một âm tiết thì phải nhắc nhiều mới đáng làm tên ("lương"), "mil" thì không
++        value = here * here / max(here, total.count.get(phrase, here)) * (1.0 + 0.4 * (len(parts) - 1))
++        for word in parts:
++            if word in early:
++                value *= 1.3
++                break
++        if value > best_value:
++            best, best_value = phrase, value
++    return capitalize_first(best) if best else ""
++
++
++def main_phrase(sentences: list[Sentence], names: set[str]) -> str:
++    """Cụm từ nổi bật nhất cả bài, dùng làm tên gốc khi người dùng không đặt tên: "Nước hoa chiết", "Kết quả kinh doanh"."""
++    best = ""
++    best_value = 0
++    counts = phrase_counts(sentences)
++    for phrase, value in phrase_values(counts).items():
++        if phrase in _WEAK or phrase in _NAME_BAD or counts[phrase] < 3:
++            continue
++        real = False
++        person = False
++        for word in _name_words(phrase):
++            if word in names:
++                person = True
++            if word not in GENERIC and word not in STOPWORDS and word not in _WEAK:
++                real = True
++        if real and not person and value > best_value:
++            best, best_value = phrase, value
++    return capitalize_first(_with_head(best, sentences)) if best else ""
++
++
++class Topic:
++    """Một ý: các câu liên tiếp nhau, tên, và loại ("opening", "closing" hoặc "")."""
++
++    __slots__ = ("start", "end", "name", "kind", "given")
++
++    def __init__(self, start: int, end: int):
++        self.start = start
++        self.end = end
++        self.name = ""
++        self.kind = ""
++        self.given = False      # tên do chính người nói nêu ra
++
++
++def _repeats_title(name: str, title: str) -> bool:
++    """Tên nhánh chỉ nói lại tên bài: "Chuyển kho hàng sang địa điểm" dưới gốc "Chuyển kho hàng sang địa điểm mới". Nhắc lại một
++    phần nhỏ thì được: "Kế hoạch quý bốn" dưới gốc "Tình hình doanh thu quý ba và kế hoạch quý bốn"."""
++    short = " ".join(bare_words(name))
++    whole = " ".join(bare_words(title))
++    return short != "" and (" " + short + " ") in (" " + whole + " ") and (short.count(" ") + 1) * 2 > whole.count(" ") + 1
++
++
++def _count_phrases(part: list[Sentence], index: dict[str, list[list[str]]]) -> int:
++    count = 0
++    for s in part:
++        if find_phrase(s.tokens, index) >= 0:
++            count += 1
++    return count
++
++
++def _name_topics(sentences: list[Sentence], cues: list[list[str]], cuts: list[int], whole: dict[str, int], stats: KeyStats,
++                 title: str, language: str, names: set[str]) -> list[Topic]:
++    n = len(sentences)
++    topics: list[Topic] = []
++    for k in range(len(cuts)):
++        topics.append(Topic(cuts[k], cuts[k + 1] if k + 1 < len(cuts) else n))
++    taken: set[str] = set()
++    subject = [word for word in _name_words(title) if word not in STOPWORDS]
++    if len(ws_words(title)) <= 4:
++        for word in subject:
++            taken.add(word)     # tên bài ngắn ("Nước hoa chiết"): nhánh "Nước hoa" không nói thêm được gì
++    used: set[str] = set()
++    # tên người nói nêu ra trong hai câu đầu của ý được giữ trước, tên app tự đặt phải tránh trùng
++    for k in range(len(topics)):
++        topic = topics[k]
++        if k == 0 and len(topics) > 2 and topic.end * 4 <= n and _count_phrases(sentences[0:min(3, topic.end)], _OPENING) > 0:
++            topic.kind = "opening"
++            if topic.end >= 20:
++                # mở bài dài mà có nội dung riêng rõ rệt ("Môn thi đầu tiên") thì gọi theo nội dung
++                topic.name = phrase_name(sentences[0:topic.end], whole, names, taken, 4 * UNIT)
++                if topic.name:
++                    topic.kind = ""
++            continue
++        for i in range(topic.start, min(topic.start + 2, topic.end)):
++            if "agenda" in cues[i]:
++                break
++            name = digits_for_words(announced_name(sentences[i].text))
++            if name and name.lower() not in used and not _repeats_title(name, title):
++                topic.name = name
++                topic.given = True
++                used.add(name.lower())
++                for word in _name_words(name):
++                    taken.add(word)
++                break
++    for k in range(len(topics)):
++        topic = topics[k]
++        if topic.name or topic.kind:
++            continue
++        part = sentences[topic.start:topic.end]
++        if k == len(topics) - 1 and k > 1 and _count_phrases(part, _CLOSING) > 0:
++            topic.kind = "closing"
++            continue
++        topic.name = phrase_name(part, whole, names, taken)
++        if not topic.name or _repeats_title(topic.name, title):
++            topic.name = distinctive_name(part, stats, language, names, taken)
++        if _repeats_title(topic.name, title):
++            topic.name = ""
++        for word in _name_words(topic.name):
++            taken.add(word)
++    return topics
++
++
++def outline(sentences: list[Sentence], stats: KeyStats, title: str, language: str, names: set[str],
++            at_least: int, at_most: int) -> list[Topic]:
++    """Các ý theo đúng thứ tự nói, đã có tên và không trùng tên. Đoạn nào không tìm ra tên thì chưa phải là một ý: nhập nó vào ý
++    bên cạnh, qua phía ranh giới yếu hơn."""
++    cues = topic_cues(sentences)
++    splitter = Splitter(sentences, cues)
++    whole = phrase_counts(sentences)
++    cuts = splitter.split(at_least, at_most)
++    topics = _name_topics(sentences, cues, cuts, whole, stats, title, language, names)
++    while len(topics) > at_least:
++        weak = -1
++        for k in range(len(topics)):
++            if topics[k].name or topics[k].kind:
++                continue
++            for at in (k, k + 1):
++                if 0 < at < len(topics) and (weak < 0 or splitter.price[cuts[at]] > splitter.price[cuts[weak]]):
++                    weak = at
++        if weak < 0:
++            break
++        cuts = cuts[:weak] + cuts[weak + 1:]
++        topics = _name_topics(sentences, cues, cuts, whole, stats, title, language, names)
++    return topics
+diff --git a/app/static/asr/asr-core.js b/app/static/asr/asr-core.js
+index 57f31d8..1d4374f 100644
+--- a/app/static/asr/asr-core.js
++++ b/app/static/asr/asr-core.js
+@@ -365,24 +365,39 @@
+   const CLOSING = list('ạ nhé nha nhỉ nhá');
+   const extra = (table, word) => { const row = table.find((item) => item[0].has(word)); return row ? row[1] : 0; };
+   const USUAL_GAP = 0.28;          // nhịp nói thường: giây giữa đầu hai từ
+-  const MAX_WORDS = 60;            // nói đều đều không nghỉ: tới đây thì chốt, dù ở đâu
++  const MAX_WORDS = 60;            // nói đều đều không nghỉ: tới đây thì phải chốt
+   class Sentences {
+     constructor(emit) {
+-      this.emit = emit;
++      this.emit = emit;            // (câu, {start, end, gap}): giây bắt đầu từ đầu, từ cuối; quãng từ câu trước tới câu này
+       this.words = [];
+       this.gaps = [];              // các quãng gần đây, để biết người này nói nhanh hay chậm
++      this.lastAt = null;          // từ cuối của câu trước
+     }
+     limit(next) {
+       const count = this.words.length;
+-      if (count >= MAX_WORDS) return 0;
+       const last = this.words[count - 1].text;
+       let seconds = GAP_BY_WORDS.find((row) => count < row[0])[1];
+       if (CLOSING.has(last)) seconds *= 0.5;
+-      else if (count < 35) seconds += extra(AFTER, last) + extra(BEFORE, next);
++      else seconds += (extra(AFTER, last) + extra(BEFORE, next)) * (count < 35 ? 1 : 0.6);
+       const sorted = this.gaps.slice().sort((x, y) => x - y);
+       const pace = sorted.length >= 10 ? sorted[sorted.length >> 1] / USUAL_GAP : 1;
+       return seconds * Math.min(1.8, Math.max(0.8, pace));
+     }
++    /* Câu đã quá dài: chốt ở chỗ nghỉ dài nhất bên trong thay vì cắt ngang giữa ý đang nói. */
++    relieve() {
++      const count = this.words.length;
++      if (count < MAX_WORDS) return;
++      let best = 0, value = -Infinity;
++      for (let i = 8; i <= count - 4; i++) {
++        const last = this.words[i - 1].text, next = this.words[i].text;
++        const gap = this.words[i].at - this.words[i - 1].at - extra(AFTER, last) - extra(BEFORE, next) + (CLOSING.has(last) ? 0.15 : 0);
++        if (gap > value) { value = gap; best = i; }
++      }
++      const rest = this.words.slice(best);
++      this.words = this.words.slice(0, best);
++      this.end();
++      this.words = rest;
++    }
+     /* words: từ của một đoạn, start: giây bắt đầu đoạn, until: chắc chắn chưa có từ nào khác cho tới giây này. */
+     add(words, start, until) {
+       for (const word of words) {
+@@ -394,6 +409,7 @@
+           if (this.gaps.length > 40) this.gaps.shift();
+         }
+         this.words.push({ text: word.text, at });
++        this.relieve();
+       }
+       // đã ngừng đủ lâu: chốt luôn, khỏi chờ từ tiếp theo
+       if (this.words.length && until - this.words[this.words.length - 1].at >= this.limit('')) this.end();
+@@ -401,8 +417,13 @@
+     pending() { return this.words.map((word) => word.text).join(' '); }
+     end() {
+       const text = this.pending();
++      const words = this.words;
+       this.words = [];
+-      if (text) this.emit(text);
++      if (!text) return;
++      const start = words[0].at, end = words[words.length - 1].at;
++      const gap = this.lastAt === null ? 0 : start - this.lastAt;
++      this.lastAt = end;
++      this.emit(text, { start, end, gap });
+     }
+   }
+ 
+diff --git a/app/static/engine-data.js b/app/static/engine-data.js
+index f5c274a..a75597a 100644
+--- a/app/static/engine-data.js
++++ b/app/static/engine-data.js
+@@ -392,7 +392,61 @@
+       "quyết định là", "quyết định", "đã nhất trí", "nhất trí", "kết luận là", "kết luận", "đã chốt là", "chốt là",
+       "chốt lại là", "agreed to", "agreed that", "agreed", "decided to", "decided that", "decided", "concluded that"
+     ],
+-    "labels": {"vi": {"decisions": "Quyết định", "actions": "Việc cần làm", "main": "Ý chính", "meeting": "Cuộc họp"}, "en": {"decisions": "Decisions", "actions": "Action items", "main": "Key points", "meeting": "Meeting"}}
++    "topic_openers": ["tiếp theo", "tiếp theo là", "tiếp đến", "tiếp đến là", "kế tiếp", "kế đến", "tiếp tục đến với", "tiếp tục với", "chuyển sang", "chuyển qua", "sang phần", "qua phần", "đến phần", "tới phần", "đến với phần", "bước sang", "bắt đầu với", "bắt đầu vào", "bây giờ chúng ta", "bây giờ mình", "bây giờ chúng mình", "bây giờ em", "bây giờ tôi", "giờ chúng ta", "giờ mình", "giờ thì", "bây giờ thì", "còn bây giờ", "về phần", "còn về", "còn phần", "riêng về", "riêng phần", "về vấn đề", "về cái vấn đề", "về mặt", "về việc", "về cái việc", "nói về", "nói đến", "nói tới", "nói qua về", "trước tiên", "trước hết", "đầu tiên", "một vấn đề nữa", "còn một vấn đề nữa", "một điểm nữa", "một ý nữa", "một cái nữa", "một việc nữa", "còn một việc nữa", "ngoài ra còn", "vấn đề nữa", "tóm lại", "nói tóm lại", "tổng kết lại", "chốt lại", "kết thúc phần", "xong phần", "hết phần", "vậy thì có nên", "vậy có nên", "câu hỏi đặt ra", "vậy còn", "thế còn", "trên đây là", "vừa rồi là", "next", "next up", "now let's", "now let us", "let's move on", "moving on", "let's talk about", "let's look at", "let's start with", "let's get started", "first of all", "finally", "lastly", "the next", "the last", "another", "alright", "all right", "when it comes to", "as for", "speaking of", "what about", "before we", "now that we", "turning to", "in conclusion", "to wrap up", "to sum up", "về", "đối với", "còn đối với", "bây giờ", "giờ", "còn lại", "let's", "so let us", "so let's"],
++    "topic_items": ["phần", "vấn đề", "câu hỏi", "câu", "ưu điểm", "nhược điểm", "điểm", "cái", "điều", "yếu tố", "bước", "lý do", "nguyên nhân", "mục", "nội dung", "ý", "giai đoạn", "trường hợp", "nhóm", "cách", "bài", "chương", "chủ đề", "khía cạnh", "phương án", "giải pháp", "tiêu chí", "đặc điểm", "ví dụ", "việc", "rủi ro", "mục tiêu", "nhiệm vụ", "kế hoạch", "dự án", "hạng mục", "lợi ích", "hạn chế", "sai lầm", "nguyên tắc", "quy tắc", "part", "step", "question", "point", "issue", "topic", "item", "number", "reason", "section", "chapter", "mẹo", "bí quyết", "lưu ý", "lỗi", "loại", "tip", "tips", "mistake", "example"],
++    "topic_ordinals": ["thứ nhất", "thứ hai", "thứ ba", "thứ tư", "thứ năm", "thứ sáu", "thứ bảy", "thứ tám", "thứ chín", "thứ mười", "đầu tiên", "tiếp theo", "kế tiếp", "cuối cùng", "sau cùng", "nữa"],
++    "topic_continuers": ["điều này", "điều đó", "điều ấy", "việc này", "việc đó", "cái này", "cái đó", "cái đấy", "cái việc đó", "và", "vì vậy", "vì thế", "do vậy", "do đó", "do đấy", "cho nên", "nên", "nên là", "thế nên", "vậy nên", "bởi vậy", "đó", "đó là", "đấy là", "đây là", "nó", "họ", "đặc biệt", "đặc biệt là", "tuy vậy", "tuy nhiên", "tuy thế", "sau đó", "trước đó", "trong đó", "từ đó", "qua đó", "khi đó", "lúc đó", "lúc đấy", "nhưng", "nhưng mà", "thế nhưng", "đồng thời", "hơn nữa", "thêm nữa", "kết quả là", "ngược lại", "tại đây", "ở đây", "mặt khác", "ví dụ", "ví dụ như", "ví dụ là", "chẳng hạn", "chẳng hạn như", "theo đó", "cụ thể", "cụ thể là", "thay vào đó", "thêm vào đó", "bên cạnh đó", "thậm chí", "tức là", "nghĩa là", "có nghĩa là", "bởi vì", "tại vì", "vì", "bởi", "mà", "để", "như vậy", "như thế", "đúng rồi", "đúng không", "hay là", "hoặc là", "hoặc", "hay", "những cái đó", "mấy cái đó", "thật ra", "thực ra", "and", "but", "because", "it", "it's", "this", "that", "that's", "these", "those", "they", "they're", "he", "she", "which", "so that", "also", "however", "therefore", "as a result", "for example", "in fact", "again", "even", "or", "her", "his", "their", "such"],
++    "topic_namers": ["về phần", "về vấn đề", "về cái vấn đề", "về mặt", "về việc", "về cái việc", "về chuyện", "còn về", "riêng về", "nói về", "nói đến", "nói tới", "nói tới là", "nói tới đó là", "nói qua về", "bàn về", "liên quan đến", "liên quan tới", "chuyển sang", "chuyển qua", "sang phần", "qua phần", "đến phần", "tới phần", "đến với", "bắt đầu với", "bắt đầu vào", "tiếp theo là", "tiếp theo là về", "tiếp theo về", "tiếp theo và về", "tiếp đến là", "tiếp theo thì về", "đầu tiên là", "đầu tiên về", "trước tiên là", "trước hết là", "thứ nhất là", "thứ hai là", "thứ ba là", "thứ tư là", "thứ năm là", "thứ hai về", "thứ ba về", "cuối cùng là", "cuối cùng về", "cuối cùng là về", "vấn đề nữa là", "điểm nữa là", "việc nữa là", "còn phần", "let's talk about", "talk about", "moving on to", "move on to", "turning to", "as for", "speaking of", "when it comes to", "let's look at", "let's start with", "the topic of", "next up is", "next is", "đến với cái", "còn đây là", "tiếp theo là liên quan đến", "tiếp theo là liên quan tới", "chuyển sang phần", "bước sang", "đi vào", "đi vào phần", "vào phần", "đánh giá về", "phân tích về", "tìm hiểu về", "thảo luận về", "trao đổi về", "chia sẻ về", "trình bày về", "báo cáo về", "giới thiệu về"],
++    "topic_name_skip": ["cái", "các", "những", "phần", "vấn đề", "việc", "một", "là", "về", "đó là", "chính là", "cái phần", "cái việc", "cái vấn đề", "thứ nhất", "thứ hai", "thứ ba", "thứ tư", "thứ năm", "đầu tiên", "cuối cùng", "tiếp theo", "một chút", "một chút về", "qua", "thì", "phần một", "phần hai", "phần ba", "phần bốn", "phần 1", "phần 2", "phần 3", "phần 4", "hai", "ba", "la mã", "số một", "số hai", "số ba", "the", "a", "an", "our", "some", "cái câu chuyện", "câu chuyện", "chuyện", "liên quan đến", "liên quan tới", "vào", "ờ", "à", "ừ", "ừm", "ờm", "thứ sáu", "phần thứ nhất", "phần thứ hai", "phần thứ ba", "phần thứ tư", "sau đây", "như sau", "và", "với"],
++    "topic_name_stops": ["thì", "là", "mà", "nó", "chúng", "mình", "tôi", "em", "anh", "chị", "bạn", "các bạn", "các anh", "các chị", "các em", "mọi người", "hiện", "hiện tại", "đang", "đã", "sẽ", "cần", "phải", "có", "không", "được", "bị", "vẫn", "cũng", "rồi", "nhé", "nhá", "nha", "ạ", "à", "ừ", "ờ", "để", "vì", "nên", "nếu", "khi", "đó", "đây", "đấy", "thế", "như", "nhưng", "hãy", "trước tiên", "hôm nay", "hôm", "mới", "vừa", "rất", "chưa", "đến", "tới", "ở đây", "xem", "coi", "nhớ", "is", "are", "was", "we", "you", "i", "it", "that", "which", "so", "and", "because", "but", "in the", "today", "về cái", "quý vị", "có thể", "cụ thể", "ở trong", "ở trên", "ở dưới", "ha", "nhở", "nhỉ", "đúng không", "được không", "ừm", "ờm", "này", "cùng", "bao gồm", "gồm", "trong đó", "tức là", "chứ", "vậy", "ví dụ", "theo", "người ta", "họ", "ai", "gì", "will", "can", "has", "have", "they", "he", "she", "there", "here", "um", "uh", "okay", "right", "you know"],
++    "topic_name_tail": ["của", "và", "với", "cho", "về", "trong", "này", "kia", "ở", "từ", "ra", "vào", "lên", "thứ", "cái", "các", "những", "một", "như", "đến", "tới", "of", "and", "the", "for", "to", "in", "on", "with", "a", "so", "mỗi", "từng", "nhiều", "lại", "cả", "rằng", "do", "bởi", "hơn", "ngay", "lúc", "người", "cũng", "chỉ", "riêng", "luôn", "is", "at", "by", "from", "about", "your", "our", "my", "their", "this", "these"],
++    "topic_numbered": ["phần", "câu", "câu hỏi", "bước", "bài", "chương", "mục", "ý", "điều", "giai đoạn", "nội dung", "part", "step", "question", "number", "section", "chapter", "point", "mẹo", "tip", "vấn đề", "lý do", "cách", "reason", "mistake"],
++    "topic_numbers": ["số một", "số hai", "số ba", "số bốn", "số năm", "số sáu", "số bảy", "số tám", "số 1", "số 2", "số 3", "số 4", "số 5", "số 6", "số 7", "số 8", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"],
++    "topic_shifts": ["chuyển sang", "chuyển qua", "tiếp tục đến với", "đến với phần", "đến với câu", "bắt đầu với", "bắt đầu vào", "còn về", "tiếp theo là", "tiếp theo và về", "tiếp theo về", "tiếp đến là", "vậy thì có nên", "vậy có nên", "vậy còn", "thế còn", "một vấn đề nữa", "còn một vấn đề nữa", "vấn đề nữa là", "một điểm nữa", "moving on to", "let's move on", "let's talk about", "next up", "when it comes to", "tiếp theo thì về", "tiếp theo thì", "tiếp theo chúng ta", "tiếp theo chúng mình", "tiếp theo mình", "tiếp theo tôi", "còn đối với", "riêng về", "riêng phần", "bây giờ chúng ta sẽ", "bây giờ chúng mình sẽ", "bây giờ thì chúng ta", "bây giờ thì chúng mình", "bây giờ mình sẽ", "bây giờ tôi sẽ", "now let's", "now let us", "turning to"],
++    "topic_soft_lead": ["và", "còn", "thì", "rồi", "vậy", "thế", "nhưng", "cái", "những", "các", "một", "là", "với", "and", "but", "so", "now", "then", "the"],
++    "topic_questions": ["thế nào là", "tại sao", "vì sao", "làm sao để", "làm thế nào để", "có nên", "how to", "why do", "why is", "what is", "what are", "how do"],
++    "topic_question_ends": ["là gì", "hay không", "không", "như thế nào", "thế nào", "ra sao", "là ai", "ở đâu"],
++    "topic_name_heads": ["phần", "việc", "mục", "bài", "vấn đề", "chuyện"],
++    "topic_question_stops": ["thì", "vậy", "nhé", "nha", "ạ", "các bạn", "chúng ta", "mình", "?"],
++    "topic_opening": ["xin chào", "chào mừng", "chào các bạn", "chào mọi người", "chào anh chị", "hôm nay", "ngày hôm nay", "buổi hôm nay", "bài hôm nay", "video này", "trong video", "hello", "hi everyone", "welcome", "today", "in this video", "good morning", "good afternoon"],
++    "topic_closing": ["hẹn gặp lại", "cảm ơn các bạn", "cám ơn các bạn", "cảm ơn mọi người", "cảm ơn anh chị", "cảm ơn quý vị", "xin cảm ơn", "chúc các bạn", "chúc quý vị", "chúc mọi người", "chúc anh chị", "đến đây là kết thúc", "đến đây là hết", "kết thúc tại đây", "đăng ký kênh", "nhấn like", "bấm like", "để lại bình luận", "kết thúc cuộc họp", "thanks for watching", "thank you for watching", "thank you so much", "see you", "subscribe", "bye"],
++    "topic_name_bad": ["cơ bản", "nguyên tắc", "tổng thể", "mặt bằng", "nhà", "sau", "trước", "lâu dài", "tổng quan", "phía", "đó", "đây", "đầu tiên", "kết quả", "bài học", "mọi thứ", "ví dụ", "như thế nào", "gì", "đa số", "câu", "câu hỏi", "câu trả lời", "bài", "phần", "chai", "người dùng", "trong nước", "cái việc", "chương trình", "cập nhật", "phân tích", "nội dung", "kiến thức", "đánh giá"],
++    "clause_end": {"bất": -50, "các": -50, "cái": -50, "cũng": -50, "của": -50, "mấy": -50, "nghiên": -50, "những": -50, "thứ": -50, "với": -50, "đã": -50, "gây": -46, "rất": -46, "từng": -44, "so": -43, "tham": -43, "và": -42, "để": -42, "cho": -41, "một": -41, "đưa": -41, "hay": -40, "là": -40, "thì": -40, "về": -40, "khả": -39, "mỗi": -39, "nếu": -39, "mà": -38, "khi": -36, "tìm": -36, "bởi": -35, "nha": 35, "nhá": 35, "nhé": 35, "nhỉ": 35, "ạ": 35, "hoặc": -34, "vẫn": -34, "đang": -33, "phía": -32, "trong": -32, "tuy": -32, "còn": -31, "xây": -31, "ở": -31, "chống": -30, "hả": 30, "nhở": 30, "sẽ": -30, "điều": -30, "ờ": -30, "ừm": -30, "khu": -28, "nằm": -28, "trở": -28, "lãnh": -27, "mang": -27, "nhưng": -27, "bao": -26, "có": -26, "khoảng": -26, "nhiên": 25, "nên": -25, "đến": -25, "cuộc": -24, "vì": -24, "gọi": -23, "làm": -23, "mặc": -23, "quá": -23, "vào": -23, "bị": -22, "tất": -22, "di": -21, "dù": -21, "từ": -21, "ban": -20, "phát": -20, "trò": -20, "tuyên": -20, "tương": -20, "hệ": -19, "nhau": 19, "thay": -19, "chỉ": -18, "dụ": 18, "tuổi": 18, "được": -18, "sang": -17, "đặc": -17, "chiếm": -16, "nay": 16, "nguồn": -16, "thuộc": -16, "đó": 16, "chiếc": -15, "cách": -15, "không": -15, "như": -15, "phải": -15, "phản": -15, "quy": -15, "rồi": 15, "tháng": -15, "đặt": -15, "bài": -14, "cả": -14, "cần": -14, "duy": -14, "dự": -14, "giải": -14, "hoạt": -14, "phân": -14, "số": -14, "tại": -14, "biểu": -13, "chết": 13, "cuối": -13, "hoàn": -13, "khác": 13, "phần": -13, "tên": -13, "vùng": -13, "đều": -13, "bắt": -12, "bằng": -12, "chuyển": -12, "do": -12, "dẫn": -12, "giao": -12, "giúp": -12, "giống": -12, "giữa": -12, "kết": -12, "máy": -12, "nhỏ": 12, "này": 12, "việc": -12, "vậy": 12, "đấy": 12, "bảo": -11, "gần": -11, "hơn": 11, "loài": -11, "lúc": -11, "nhà": -11, "thời": -11, "đây": 11, "đơn": -11, "đối": -11, "đời": 11, "chính": -10, "chương": -10, "danh": -10, "hướng": -10, "kế": -10, "mô": -10, "nghị": -10, "nhiều": -10, "nào": 10, "quyết": -10, "sự": -10, "truyền": -10, "trên": -10, "yêu": -10, "diện": -9, "dưới": -9, "giới": 9, "hiệu": -9, "nhập": -9, "quản": -9, "thực": -9, "tiêu": -9, "tình": -9, "tập": -9, "tốt": 9, "đánh": -9, "đề": -9, "chủ": -8, "chứng": -8, "cố": -8, "khoa": -8, "mới": 8, "nghiệp": 8, "năng": -8, "nổi": -8, "theo": -8, "tế": 8, "tới": -8, "đất": 8, "ấy": 8, "mình": 0},
++    "clause_start": {"hả": -50, "mil": -50, "nha": -50, "nhau": -50, "nhá": -50, "nhé": -50, "nhỉ": -50, "nhở": -50, "này": -50, "vực": -50, "ạ": -50, "tuy": 49, "là": -45, "ấy": -45, "của": -41, "dụng": -40, "nào": -40, "kiện": -38, "sát": -38, "ngữ": -35, "dục": -34, "tộc": -34, "mặc": 33, "phẩm": -33, "nhiên": -32, "cứu": -31, "bay": -30, "đấy": -30, "chơi": -28, "gian": -28, "nhưng": 28, "triển": -28, "nghiệp": -27, "phố": -26, "biệt": -25, "dụ": -25, "ra": -25, "thì": -25, "ty": -25, "lớn": -24, "nếu": 24, "rằng": -24, "thể": -24, "chết": -23, "liệu": -23, "tế": -23, "trợ": -22, "án": -22, "ông": 22, "nhỏ": -21, "sĩ": -21, "tục": -21, "hóa": -20, "mới": -20, "tiên": -20, "trí": -20, "viên": -20, "vân": -20, "hộ": -19, "nó": 19, "phép": -19, "sau": 19, "trị": -19, "tích": -19, "đấu": -19, "còn": 18, "hết": -18, "khác": -18, "tranh": -18, "bà": 17, "cáo": -17, "dựng": -17, "ngoài": 17, "tử": -17, "yếu": -17, "chức": -16, "huy": -16, "mỗi": 16, "năng": -16, "thuyết": -16, "trình": -16, "tâm": -16, "vì": 16, "vật": -16, "binh": -15, "bố": -15, "cô": 15, "giới": -15, "hạn": -15, "lượng": -15, "nơi": 15, "tinh": -15, "trưởng": -15, "đây": 15, "ứng": -15, "chúng": 14, "cử": -14, "hầu": 14, "học": -14, "hợp": -14, "kỷ": -14, "lên": -14, "nhất": -14, "thống": -14, "tượng": -14, "biến": -13, "bán": -13, "huyện": 13, "hưởng": -13, "lệnh": -13, "nhập": -13, "phục": -13, "sống": -13, "thấy": -13, "vậy": -13, "đặc": 13, "định": -13, "động": -13, "đời": -13, "bao": 12, "biết": -12, "chống": -12, "cảm": -12, "cầu": -12, "cực": -12, "diện": -12, "do": 12, "giờ": -12, "hành": -12, "lúc": 12, "lại": -12, "phải": -12, "phổ": -12, "phủ": -12, "theo": 12, "tin": -12, "tiết": -12, "trọng": -12, "tất": 12, "xuất": -12, "điều": 12, "đoàn": -12, "đổi": -12, "biển": -11, "bị": -11, "chí": -11, "chứng": -11, "cấp": -11, "ký": -11, "lập": -11, "nhiệm": -11, "quyết": -11, "thức": -11, "trong": 11, "chuyển": -10, "cuối": 10, "cổ": -10, "dù": 10, "họ": 10, "khi": 10, "mạng": -10, "rồi": 10, "sẽ": -10, "thế": -10, "thứ": -10, "tự": -10, "vệ": -10, "vụ": -10, "xác": -10, "ăn": -10, "điểm": -10, "đoạn": -10, "đình": -10, "đảo": -10, "ảnh": -10, "cao": -9, "chế": -9, "các": 9, "dạng": -9, "hướng": -9, "kể": 9, "lợi": -9, "một": 9, "nhận": -9, "phát": -9, "quan": -9, "quyền": -9, "rộng": -9, "sản": -9, "tỉnh": 9, "điện": -9, "đó": -9, "đất": -9, "đầu": -9, "độ": -9, "độc": -9, "dân": -8, "gọi": -8, "hậu": -8, "ngày": 8, "nổi": -8, "truyền": -8, "vi": -8, "đang": -8, "đề": -8, "mình": 5, "à": 5, "ờ": 5, "anh": 0, "chị": 0, "em": 0},
++    "clause_start2": {"chẳng hạn": 42, "ông được": 36, "do đó": 33, "điều này": 33, "bởi vì": 32, "cho nên": 32, "chứ không": 32, "còn về": 32, "còn đối": 32, "có nghĩa": 32, "mặc dù": 32, "ngoài ra": 32, "nhưng mà": 32, "nói chung": 32, "nếu mà": 32, "nếu như": 32, "sau đó": 32, "theo mình": 32, "theo tôi": 32, "thật ra": 32, "thế là": 32, "thế nên": 32, "thế thì": 32, "thực ra": 32, "trong khi": 32, "trong đó": 32, "tuy nhiên": 32, "tóm lại": 32, "tại vì": 32, "vì thế": 32, "vì vậy": 32, "vậy thì": 32, "đây là": 30, "người ta": 29, "đồng thời": 29, "nó được": 27, "ông đã": 27, "sau khi": 25, "ví dụ": 25, "nên là": 24, "ông là": 22, "đặc biệt": 22, "cũng như": 20, "hầu hết": 20, "cùng với": 19, "kể từ": 19, "nhiều người": 19, "trong thời": 18, "vào tháng": 18, "các nhà": 17, "cả hai": 17, "phần lớn": 17, "bao gồm": 16, "kết quả": 16, "một số": 16, "từ năm": 16, "và sau": 16, "đó là": 16, "người đã": 15, "sau này": 15, "vào ngày": 15, "ban đầu": 14, "bây giờ": 14, "chỉ có": 14, "giống như": 14, "hiện nay": 14, "tiếp theo": 14, "trước khi": 14, "đầu tiên": 14, "đến năm": 14, "chính quyền": 13, "dẫn đến": 13, "những con": 13, "những người": 13, "trong cuộc": 13, "trong một": 13, "tất cả": 13, "với sự": 13, "chúng mình": 12, "chúng ta": 12, "chúng tôi": 12, "chủ tịch": 12, "cuối cùng": 12, "ngày nay": 12, "tỷ lệ": 12, "các bạn": 10, "hôm nay": 10, "mọi người": 8, "thứ nhất": 8},
++    "clause_end_en": {"a": -50, "an": -50, "and": -50, "because": -50, "his": -50, "if": -50, "its": -50, "my": -50, "of": -50, "or": -50, "our": -50, "the": -50, "their": -50, "when": -50, "your": -50, "as": -40, "at": -40, "but": -40, "by": -40, "each": -40, "every": -40, "for": -40, "from": -40, "he": -40, "i": -40, "in": -40, "let's": -40, "she": -40, "than": -40, "they": -40, "to": -40, "very": -40, "we": -40, "with": -40, "about": -30, "any": -30, "are": -30, "be": -30, "been": -30, "can": -30, "could": -30, "going": -30, "had": -30, "has": -30, "have": -30, "into": -30, "is": -30, "just": -30, "most": -30, "no": -30, "not": -30, "on": -30, "really": -30, "should": -30, "some": -30, "these": -30, "those": -30, "was": -30, "were": -30, "will": -30, "would": -30, "also": -15, "did": -15, "do": -15, "does": -15, "how": -15, "many": -15, "more": -15, "much": -15, "so": -15, "that": -15, "this": -15, "what": -15, "where": -15, "which": -15, "who": -15, "why": -15, "you": -15},
++    "clause_start_en": {"although": 35, "but": 35, "however": 35, "meanwhile": 35, "moreover": 35, "therefore": 35, "unless": 35, "whereas": 35, "be": -30, "been": -30, "of": -30, "than": -30, "to": -30, "because": 25, "if": 25, "now": 25, "okay": 25, "since": 25, "so": 25, "then": 25, "though": 25, "well": 25, "when": 25, "which": 25, "while": 25, "are": -20, "as": -20, "at": -20, "by": -20, "can": -20, "for": -20, "from": -20, "had": -20, "has": -20, "have": -20, "in": -20, "is": -20, "on": -20, "was": -20, "were": -20, "will": -20, "with": -20, "would": -20, "also": 15, "and": 15, "finally": 15, "first": 15, "he": 15, "how": 15, "i": 15, "let's": 15, "next": 15, "she": 15, "there": 15, "they": 15, "we": 15, "what": 15, "why": 15, "it": 8, "that": 8, "these": 8, "this": 8, "those": 8, "you": 8},
++    "topic_main_items": ["phần", "vấn đề", "chủ đề", "nội dung", "chương", "hạng mục", "dự án", "giai đoạn", "part", "topic", "section", "chapter", "issue"],
++    "topic_loose_items": ["cái", "điều", "điểm", "ý", "việc", "mục", "thứ", "item", "number", "point"],
++    "topic_first": ["thứ nhất", "đầu tiên", "một", "số một", "số 1", "1", "one", "first"],
++    "topic_ask_leads": ["vậy thì", "thế thì", "vậy", "thế", "vậy còn", "thế còn", "ừ vậy thì", "so", "now", "but"],
++    "topic_ask_ends": ["là gì", "gì thì", "gì", "hay không", "như thế nào", "thế nào", "ra sao", "là ai", "ở đâu", "bao nhiêu"],
++    "backchannel": ["vâng", "vâng ạ", "dạ", "dạ vâng", "ừ", "ừ ừ", "ừm", "ờ", "à", "ạ", "ok", "ok ạ", "okay", "rồi", "đúng rồi", "đúng ạ", "được rồi", "được ạ", "có ạ", "có", "không", "không ạ", "hello", "alo", "xin chào", "cảm ơn", "chính xác", "đồng ý", "nhất trí", "thế à", "thật à", "yes", "yeah", "no", "right", "sure", "thanks", "thank you", "hi", "exactly", "agreed", "great"],
++    "topic_tail_cues": ["tiếp theo", "tiếp đến", "kế tiếp", "còn về", "còn phần", "còn đối với", "riêng về", "về phần", "về vấn đề", "thứ nhất", "thứ hai", "thứ ba", "thứ tư", "thứ năm", "cuối cùng", "đầu tiên", "trước tiên", "trước hết", "chuyển sang", "chuyển qua", "bây giờ", "ngoài ra", "vậy còn", "thế còn", "vậy thì", "thế thì", "next", "finally", "secondly", "first of all", "now"],
++    "topic_tail_fill": ["là", "thì", "về", "đó là", "cái", "cái phần", "phần", "vấn đề", "cái vấn đề", "liên quan đến", "chúng ta", "chúng mình", "sẽ", "đến", "đến với", "ờ", "à", "ừ", "is", "the", "we", "have"],
++    "topic_bare_first": ["thứ nhất", "một là", "đầu tiên là", "trước tiên là", "number one", "firstly", "first"],
++    "topic_bare_next": ["thứ hai", "thứ ba", "thứ tư", "thứ năm", "thứ sáu là", "hai là", "ba là", "bốn là", "cuối cùng là", "cuối cùng thì là", "number two", "number three", "number four", "number five", "secondly", "thirdly", "fourthly"],
++    "phrase_inner": ["của", "và", "đến", "với", "trong", "về", "cho", "ở", "bằng", "giữa", "of", "and", "for", "to", "in", "the", "on"],
++    "phrase_heads": ["con", "cuộc", "sự", "việc", "người", "cách", "bài", "phần", "khối", "mảng", "nhà", "kỳ", "đề", "mức", "quá", "tính", "niềm", "nỗi", "cây", "lễ", "buổi", "ngành", "nghề"],
++    "phrase_weak": ["ví dụ", "đương nhiên", "đa số", "đơn giản", "phù hợp", "liên quan", "đáng kể", "đầu tiên", "ấn tượng", "hoàn thành", "quan trọng", "trường hợp", "câu chuyện", "đồng thời", "tương đối", "chủ yếu", "thực sự", "đầy đủ", "kết hợp", "sử dụng", "ảnh hưởng", "đảm bảo", "đồng ý", "vấn đề", "yếu tố", "đánh giá", "sự thay đổi", "thay đổi", "xảy ra", "có thể", "đặc biệt", "nhất định", "cơ bản", "chẳng hạn", "nói chung", "cụ thể", "thậm chí", "bản thân", "hiện tại", "trước đây", "gần đây", "câu hỏi", "câu trả lời", "trả lời", "yêu cầu", "cảm ơn", "lời cảm ơn", "tìm hiểu", "bắt đầu", "kết thúc", "giúp đỡ", "lưu ý", "chú ý", "đáng chú ý", "cảm thấy", "suy nghĩ", "quyết định", "rõ ràng", "thứ tự", "bình thường", "hoàn toàn", "tất cả", "mọi người", "mọi thứ", "việt nam", "tập trung", "gia nhập", "quay trở", "quay lại", "tham gia", "tham khảo", "chịu trách nhiệm", "ý kiến", "kênh youtube", "cao hơn", "tốt hơn", "lớn hơn", "tương đối cao", "biến động", "chứng kiến", "mở mang", "đứng trong", "tốt đẹp", "thú vị", "giải quyết", "cố gắng", "example", "lot of", "kind of", "years ago", "long time", "good idea", "little bit", "number of", "high quality", "make sure"],
++    "tidy_fillers": ["ờ", "ừm", "ờm", "ừ", "à", "ơ", "ạ", "nhá", "nhé", "nha", "nhỉ", "nhở", "um", "uh", "er", "hmm"],
++    "tidy_keep_cai": ["này", "đó", "kia", "ấy", "đấy", "gì", "nào", "thứ", "đầu", "chính", "cuối", "khác", "mới", "cũ", "tôi", "mà", "thì", "là", "nữa", "rồi", "nhìn", "chết"],
++    "tidy_drop": ["có thể nói là", "có thể nói rằng", "phải nói là", "như đã nói", "như mình đã nói", "như tôi đã nói", "đúng không ạ", "đúng không nào", "đúng không", "được không ạ", "được không nào", "được chưa ạ", "được chưa nào", "ok chưa ạ", "ok chưa", "ok không", "nói chung là", "kiểu như là", "kiểu như", "đại khái là", "vân vân", "ở đây thì", "thì ở đây", "các bạn thấy rằng là", "các bạn sẽ thấy rằng là", "các bạn có thể thấy rằng là", "các bạn có thể thấy rằng", "các bạn có thể thấy là", "các bạn có thể thấy", "chúng ta có thể thấy rằng là", "chúng ta có thể thấy rằng", "chúng ta có thể thấy là", "chúng ta có thể thấy", "có thể thấy rằng", "có thể thấy là", "mình nghĩ rằng là", "mình nghĩ rằng", "mình nghĩ là", "chị nghĩ là", "tôi nghĩ là", "em nghĩ là", "tôi thấy rằng là", "mình thấy rằng là", "mình thấy rằng", "mình thấy là", "you know", "i mean", "kind of", "sort of", "basically", "actually", "like i said", "as i said"],
++    "tidy_lead": ["và", "nhưng", "nhưng mà", "thế nhưng", "thế nhưng mà", "mà", "thì", "nên", "nên là", "cho nên", "cho nên là", "thế nên", "thế nên là", "vì vậy", "vì thế", "vì thế cho nên", "chính vì thế", "chính vì vậy", "do đó", "do vậy", "đó", "đó là", "đấy là", "đây là", "đó chính là", "đấy chính là", "đây chính là", "ngoài ra", "ngoài ra thì", "tuy nhiên", "tuy vậy", "tuy nhiên thì", "bởi vì", "bởi vì là", "tại vì", "đồng thời", "còn", "với", "tức là", "cũng như là", "trước tiên", "trước tiên là", "đầu tiên", "đầu tiên thì", "tiếp theo", "tiếp theo là", "tiếp theo là về", "tiếp theo về", "tiếp theo thì về", "tiếp đến là", "rồi", "rồi là", "thế rồi", "nghĩa là", "có nghĩa là", "vậy thì", "thế thì", "vậy", "thế", "chứ", "chứ còn", "kể cả", "nói thật là", "thật ra", "thực ra", "thật ra là", "ví dụ", "ví dụ như", "ví dụ như là", "chẳng hạn", "chẳng hạn như", "and", "but", "so", "because", "now", "well", "okay", "ok", "also", "then", "and then", "and so", "but then", "alright", "all right", "right", "hay không thì", "hay không", "không thì", "cộng với", "đúng rồi", "ha", "các bạn có thể thấy rằng là", "các bạn có thể thấy rằng", "các bạn có thể thấy là", "các bạn sẽ thấy rằng là", "các bạn sẽ thấy rằng", "các bạn sẽ thấy là", "các bạn cũng thấy rằng là", "các bạn cũng thấy rằng", "các bạn cũng thấy là", "các bạn thấy rằng là", "các bạn thấy rằng", "các bạn thấy là", "mọi người có thể thấy rằng là", "mọi người có thể thấy rằng", "mọi người có thể thấy là", "mọi người sẽ thấy rằng là", "mọi người sẽ thấy rằng", "mọi người sẽ thấy là", "mọi người cũng thấy rằng là", "mọi người cũng thấy rằng", "mọi người cũng thấy là", "mọi người thấy rằng là", "mọi người thấy rằng", "mọi người thấy là", "chúng ta có thể thấy rằng là", "chúng ta có thể thấy rằng", "chúng ta có thể thấy là", "chúng ta sẽ thấy rằng là", "chúng ta sẽ thấy rằng", "chúng ta sẽ thấy là", "chúng ta cũng thấy rằng là", "chúng ta cũng thấy rằng", "chúng ta cũng thấy là", "chúng ta thấy rằng là", "chúng ta thấy rằng", "chúng ta thấy là", "mình có thể thấy rằng là", "mình có thể thấy rằng", "mình có thể thấy là", "mình sẽ thấy rằng là", "mình sẽ thấy rằng", "mình sẽ thấy là", "mình cũng thấy rằng là", "mình cũng thấy rằng", "mình cũng thấy là", "mình thấy rằng là", "mình thấy rằng", "mình thấy là", "ta có thể thấy rằng là", "ta có thể thấy rằng", "ta có thể thấy là", "ta sẽ thấy rằng là", "ta sẽ thấy rằng", "ta sẽ thấy là", "ta cũng thấy rằng là", "ta cũng thấy rằng", "ta cũng thấy là", "ta thấy rằng là", "ta thấy rằng", "ta thấy là", "có thể thấy rằng là", "có thể thấy rằng", "có thể thấy là", "sẽ thấy rằng là", "sẽ thấy rằng", "sẽ thấy là", "cũng thấy rằng là", "cũng thấy rằng", "cũng thấy là", "thấy rằng là", "thấy rằng", "thấy là"],
++    "tidy_very": ["rất", "khá", "cực kỳ", "hơi", "vô cùng", "quá"],
++    "cut_before_clause": ["và", "hay", "hoặc", "nhưng", "mà", "nếu", "vì", "bởi", "tại vì", "nên", "cho nên", "khi", "thế", "rồi", "chứ", "còn", "do đó", "sau đó", "trong khi", "tuy", "and", "but", "or", "because", "so", "when", "if", "which", "while", "then", "although", "where"],
++    "cut_before_phrase": ["để", "cho", "với", "trong", "ở", "từ", "theo", "bằng", "qua", "trên", "dưới", "tại", "như", "so với", "to", "for", "with", "in", "on", "at", "from", "by", "as", "into", "about", "through", "after", "before", "like"],
++    "theme_lead": ["về", "còn", "còn về", "đối với", "còn đối với", "riêng", "riêng về", "với", "xét về", "nói về", "tính về", "xét về phần", "về phần", "về mặt", "như", "về vấn đề", "về phía"],
++    "theme_bad": ["nếu", "khi", "mà", "nó", "đó", "đấy", "này", "kia", "chúng", "mình", "bạn", "ta", "tôi", "anh", "chị", "em", "họ", "ai", "gì", "sao", "nào", "vậy", "thế", "là", "để", "hay", "cho", "vì", "bởi", "nên", "nhưng", "sẽ", "phải", "cần", "lúc", "xong", "rồi", "và", "hoặc", "không", "có", "như"],
++    "leaf_anaphora": ["nó", "đó", "đấy", "họ", "này", "kia", "ấy", "cái này", "cái đó", "cái đấy", "điều này", "điều đó", "việc này", "việc đó", "như này", "như vậy", "như thế", "lúc đó", "lúc đấy", "khi đó", "của", "được", "là", "hơn", "nữa", "mà", "thì", "it", "he", "she", "they", "that", "this", "those", "these", "which", "of"],
++    "owner_never": ["đành", "cũng", "vẫn", "đều", "chỉ", "luôn", "thường", "mới", "lại", "còn", "cứ", "đã", "đang", "chưa", "không", "ơi", "thì", "mà", "nào", "này", "kia", "đó", "ấy", "ta", "em", "rất", "có", "hay", "nghĩ", "thấy", "biết", "chắc", "nên"],
++    "decision_noun_before": ["cái", "một", "những", "các", "sự", "việc", "khâu", "quy trình", "cơ chế", "cuộc", "bản", "người", "đọc", "phần", "về", "ra", "a", "an", "the", "this", "that", "any", "no", "chế", "trình", "như", "gần", "nhà", "ban"],
++    "vi_pairs": ["amino acid", "bay chở", "bay ném", "bay tiêm", "bi kịch", "bia đá", "binh lính", "binh sĩ", "biên chế", "biên giới", "biên kịch", "biên soạn", "biên tập", "biến mất", "biến đổi", "biểu diễn", "biểu hiện", "biểu tình", "biểu tượng", "biện pháp", "biệt thự", "bo mạch", "buôn bán", "buôn lậu", "buồn nôn", "buồng lái", "buồng trứng", "buộc tội", "bài báo", "bài diễn", "bài hát", "bài thơ", "bàn bạc", "bàn chân", "bàn phím", "bàn tay", "bàn thắng", "bàn đạp", "bành trướng", "bào sợi", "bày tỏ", "bá tước", "bách thảo", "bám dính", "bán dâm", "bán fish", "bán khống", "bán nguyệt", "bán ngà", "bán vé", "bán đảo", "bánh dẻo", "bánh kếp", "bánh mì", "bánh ngọt", "bánh nướng", "báp têm", "bãi biển", "bãi bỏ", "bãi cạn", "bãi cọc", "bãi cỏ", "bãi khóa", "bão cuồng", "bão nhiệt", "bé gái", "béo phì", "bê bối", "bê tông", "bình luận", "bình đẳng", "bí mật", "bí thư", "bí ẩn", "bính âm", "bò sữa", "bò vàng", "bò xạ", "bò đực", "bóc lột", "bóng chày", "bóng rổ", "bóng tối", "bóng đá", "bù đắp", "bùng nổ", "bùng phát", "bú mẹ", "bú sữa", "băng tần", "bơi lội", "bơm tăng", "bưu điện", "bước ngoặt", "bước sóng", "bạch cầu", "bại não", "bạo loạn", "bạo lực", "bản demo", "bản thân", "bản thảo", "bản đồ", "bảng chữ", "bảng xếp", "bảo quản", "bảo tàng", "bảo tồn", "bất chấp", "bất kì", "bất mãn", "bất ngờ", "bất ổn", "bầu cử", "bầu khí", "bầu trời", "bầu vú", "bầy đàn", "bẩm sinh", "bậc thang", "bậc thầy", "bận rộn", "bắn hạ", "bắn phá", "bắn pháo", "bắn rơi", "bắn trúng", "bắt buộc", "bắt bớ", "bắt chước", "bắt cóc", "bắt giam", "bắt giữ", "bắt nguồn", "bắt nạt", "bến cảng", "bề dày", "bề mặt", "bền vững", "bệ hạ", "bệnh sốt", "bệnh sởi", "bệnh tật", "bịt kín", "bọc thép", "bỏ chạy", "bỏ hoang", "bỏ lỡ", "bỏ phiếu", "bỏ rơi", "bỏ trốn", "bố cục", "bố trí", "bốc cháy", "bốc thăm", "bồi dưỡng", "bồi đắp", "bồn tắm", "bồn địa", "bổ nhiệm", "bộ binh", "bộ gõ", "bộ lạc", "bộ lọc", "bộ nhớ", "bộ phim", "bộ sưu", "bộ truyện", "bộc lộ", "bộc xạ", "bột bánh", "bột mì", "bột nếp", "bờ biển", "bờ sông", "bụi cây", "bức thư", "bức tranh", "bức tường", "bức tượng", "bức vẽ", "bức xạ", "bức ảnh", "bữa tiệc", "bữa ăn", "ca hát", "ca khúc", "ca ngợi", "ca sĩ", "cai quản", "cai sữa", "cai trị", "calci máu", "canh gác", "canh tác", "cao su", "cao tốc", "cao đẳng", "carbon dioxide", "cha mẹ", "che chở", "che giấu", "che khuất", "che phủ", "cheo cheo", "chi phối", "chia buồn", "chia cắt", "chia rẽ", "chia tách", "chinh phạt", "chinh phục", "chiêm tinh", "chiên giòn", "chiêu mộ", "chiếm đoạt", "chiếm đóng", "chiếm ưu", "chiến thắng", "chiến tranh", "chiến đấu", "chiết xuất", "chiếu phim", "chiếu sáng", "chiều cao", "chiều dài", "chiều dọc", "chiều ngang", "chiều rộng", "chu kỳ", "chu đáo", "chuyên chở", "chuyên môn", "chuyên nghiệp", "chuyên ngành", "chuyến bay", "chuyến thám", "chuyến thăm", "chuyến viếng", "chuyển sang", "chuẩn kép", "chuẩn mực", "chuối chiên", "chuồng trại", "chuỗi cung", "chuột hamster", "chuột lang", "chuột rút", "chàng trai", "chào đón", "chào đời", "chánh điện", "cháu gái", "cháu nội", "cháu trai", "cháy rừng", "châm biếm", "châu chấu", "chèn ép", "chém giết", "chênh lệch", "chính quyền", "chính thức", "chó bully", "chó chăn", "chó săn", "chó sục", "chôn cất", "chôn vùi", "chúa tể", "chúc mừng", "chăn cừu", "chăn dắt", "chăn nuôi", "chăn thả", "chư hầu", "chưng cất", "chướng ngại", "chạm khắc", "chạm trán", "chạy dọc", "chạy thoát", "chạy trốn", "chạy đua", "chảy máu", "chấm dứt", "chấn thương", "chấp nhận", "chấp thuận", "chất béo", "chất cặn", "chất dinh", "chất khô", "chất lỏng", "chất ngưng", "chất rắn", "chất tẩy", "chất xám", "chẩn đoán", "chậm chạp", "chậm trễ", "chặn đứng", "chặt chẽ", "chế biến", "chế giễu", "chế tạo", "chế độ", "chết đuối", "chỉnh sửa", "chịu thiệt", "chịu trách", "chịu tổn", "chịu đựng", "chịu ảnh", "chọc thủng", "chọn lọc", "chọn lựa", "chống cự", "chống đỡ", "chồn nhung", "chồn nâu", "chỗ lồi", "chỗ ngồi", "chờ đợi", "chở khách", "chụp ảnh", "chủ chốt", "chủ nghĩa", "chủ trương", "chủ tịch", "chủng tộc", "chứa đầy", "chứa đựng", "chức vụ", "chứng kiến", "chứng minh", "chứng tỏ", "chữ viết", "chữa bệnh", "chữa trị", "co giãn", "co giật", "co thắt", "cuốn sách", "cuốn sổ", "cuốn tiểu", "cuống lá", "cuống rốn", "cuồng phong", "cuộn dây", "cà chua", "cà phê", "cà ri", "cà rốt", "cà rồng", "càn quét", "cành cây", "cào bới", "cày cấy", "cá bống", "cá cược", "cá heo", "cá hú", "cá hề", "cá mập", "cá phổi", "cá sấu", "cá tuyết", "cá voi", "cách mạng", "cám gạo", "cán bộ", "cán đao", "cánh cứng", "cánh quạt", "cánh rừng", "cánh tay", "cánh trái", "cáo buộc", "cân nặng", "câu lạc", "câu trả", "cây bụi", "cây cối", "cây gỗ", "cây sanh", "cây trồng", "côn trùng", "công bố", "công cụ", "công tước", "cú sốc", "căn bệnh", "căng thẳng", "cơ bản", "cơ bắp", "cơ sở", "cơm bụi", "cơn bão", "cơn gió", "cơn mưa", "cơn đau", "cư dân", "cư ngụ", "cư trú", "cương vị", "cướp biển", "cướp bóc", "cướp ngôi", "cướp phá", "cưỡi ngựa", "cưỡng bách", "cưỡng chế", "cưỡng hiếp", "cạn kiệt", "cải cách", "cải lương", "cải táng", "cải tạo", "cảm giác", "cảm hứng", "cản trở", "cảnh báo", "cảnh sát", "cấp bậc", "cất cánh", "cấu bê", "cấu trúc", "cấy ghép", "cầm cự", "cầm quyền", "cầm tay", "cầm tù", "cầu nguyện", "cầu vồng", "cẩm thạch", "cẩn thận", "cận nhiệt", "cận vệ", "cắm trại", "cắt ngang", "cắt đứt", "cặp vợ", "cặp đôi", "cặp đấu", "cỏ hương", "cỏ khô", "cỏ mọc", "cỏ non", "cỏ tươi", "cố gắng", "cố định", "cống hiến", "cống nạp", "cốt lõi", "cốt thép", "cốt truyện", "cồn cát", "cổ xưa", "cổ điển", "cổ đại", "cổng làng", "cổng song", "cỗ máy", "cộng hòa", "cột mốc", "cột sống", "cờ bạc", "cờ tàn", "cờ vua", "cởi mở", "cụm hoa", "củ quả", "củng cố", "cứng nhắc", "cứng rắn", "cứu rỗi", "cừu mẹ", "cử tri", "cửa ngõ", "cửa sổ", "cự ly", "da trắng", "da đen", "da đỏ", "danh hiệu", "danh xưng", "dao động", "de la", "di chuyển", "di cư", "di dời", "di truyền", "di tích", "di tản", "diesel sinh", "dinh thự", "diễn viên", "diễn đạt", "diễu hành", "diện mạo", "diện tích", "diệt chủng", "diệt vong", "doanh trại", "du khách", "du kích", "dung dịch", "dung môi", "duy trì", "duyên hải", "duyệt web", "dàn nhạc", "dàn xếp", "dày đặc", "dân cư", "dân tộc", "dâng biểu", "dâng sớ", "dây thần", "dây tóc", "dã man", "dãy núi", "dê núi", "dính líu", "dòng chảy", "dòng chữ", "dòng dõi", "dòng máu", "dòng suối", "dòng sông", "dũng cảm", "dũng mãnh", "dư luận", "dư thừa", "dược phẩm", "dạng lỏng", "dạy dỗ", "dải băng", "dải màu", "dấu hiệu", "dấu vết", "dấu ấn", "dần dần", "dầu diesel", "dầu mỏ", "dẫn dắt", "dập tắt", "dậy chống", "dặm vuông", "dẹp loạn", "dẻo dai", "dễ chịu", "dễ dàng", "dễ thở", "dị tật", "dị ứng", "dịch tễ", "dịp lễ", "dọc bờ", "dọn dẹp", "dồi dào", "dời đô", "dỡ bỏ", "dứt khoát", "dừng chân", "dữ dội", "dự khuyết", "dự luật", "dự trữ", "dự đoán", "eo biển", "et al", "final squad", "frit xanh", "frông lạnh", "gay gắt", "ghi chép", "ghi nhớ", "ghé thăm", "gia nhập", "gia súc", "giai cấp", "giai điệu", "giam cầm", "giam giữ", "gian lận", "gian ngắn", "giao nộp", "giao phối", "giành chiến", "giá hối", "giá rẻ", "giác lông", "giác ngộ", "giác đen", "giám mục", "gián điệp", "gián đoạn", "giáng thủy", "giáo sư", "giáp hạm", "giáp long", "gió mùa", "gió mạnh", "giúp đỡ", "giường bệnh", "giả mạo", "giả thuyết", "giả vờ", "giải phóng", "giải phẫu", "giải thích", "giải thưởng", "giải trí", "giải tán", "giải đấu", "giảm dần", "giảm sút", "giảm thiểu", "giảm đáng", "giản dị", "giảng dạy", "giấc mơ", "giấy tờ", "giận dữ", "giết chết", "giết hại", "giọng ca", "giọng hát", "giọt nước", "giỏi võ", "giống bò", "giống chó", "giống cừu", "giống hệt", "giống thỏ", "giới hạn", "giữ chức", "giữ gìn", "giữ vững", "gà nòi", "gà rán", "gà tây", "gánh nặng", "gây dị", "gây hại", "gây nghiện", "gây thiệt", "gây tê", "gây tổn", "gây ung", "gìn giữ", "góc nhìn", "góp phần", "gạch bê", "gấp đôi", "gấu bông", "gần gũi", "gắn bó", "gặm cỏ", "gặm nhấm", "gặp gỡ", "gặp khó", "gọi tắt", "gỗ đàn", "gỡ bỏ", "gợi ý", "gửi thư", "hang động", "heo sọc", "hiếm gặp", "hiếm hoi", "hiến chương", "hiến pháp", "hiếp dâm", "hiềm khích", "hiền lành", "hiển thị", "hiển vi", "hiểu rõ", "hiện diện", "hiện tượng", "hiệp hội", "hiệp ước", "hiệu lườn", "hiệu suất", "hiệu ứng", "hoa sen", "hoan nghênh", "hoan phim", "hoang dã", "hoà nhạc", "hoài nghi", "hoàn chỉnh", "hoàn hảo", "hoàn tất", "hoàng tử", "hoàng đế", "hoạn quan", "hoạt động", "hoảng loạn", "hoảng sợ", "hun khói", "hung bạo", "hung dữ", "huyết tương", "huyết áp", "huyền thoại", "huyện lỵ", "huân chương", "huấn luyện", "hy vọng", "hài cốt", "hài hước", "hài kịch", "hài lòng", "hàm băm", "hàm lượng", "hàm răng", "hàng chục", "hàng hoá", "hàng loạt", "hàng ngũ", "hàng rào", "hàng xóm", "hành khách", "hành lang", "hành tinh", "hành động", "hâm mộ", "hãm hiếp", "hãm hại", "hãng hàng", "hãng phim", "hé lộ", "hình dáng", "hình dạng", "hình elip", "hình nón", "hình thoi", "hình thức", "hòa bình", "hòa tan", "hòn đảo", "hóa thạch", "hô hấp", "hôi mốc", "hôn mê", "hôn nhân", "hõm chảo", "hùng biện", "hùng mạnh", "hút khách", "hút máu", "hút thuốc", "hư cấu", "hư hại", "hư hỏng", "hưng cảm", "hưng phấn", "hương thơm", "hương vị", "hưởng thọ", "hạ calci", "hạ cánh", "hạ gục", "hạ lệnh", "hạ tầng", "hại nặng", "hạm đội", "hạn chế", "hạng nhẹ", "hạng nặng", "hạnh phúc", "hạt dẻ", "hạt giống", "hạt nhân", "hạt sen", "hải ngoại", "hải quỳ", "hải tặc", "hấp dẫn", "hấp thu", "hấp thụ", "hầm mộ", "hậu duệ", "hậu môn", "hậu quả", "hậu thuẫn", "hẹn hò", "hẻm núi", "họa sĩ", "học bổng", "hỏa hoạn", "hỏa lực", "hỏa táng", "hối hận", "hối lộ", "hối đoái", "hồ đếm", "hồi phục", "hồng ngoại", "hồng y", "hỗn hợp", "hỗn loạn", "hộ sưng", "hộ tống", "hộp sọ", "hủy bỏ", "hủy diệt", "hủy hoại", "hứa hẹn", "hứng chịu", "hứng thú", "hữu ngạn", "hữu ích", "im lặng", "ion bạc", "ion hóa", "khai hoang", "khai khẩn", "khai mạc", "khai quật", "khai thác", "khai trương", "khan hiếm", "khen ngợi", "khinh kỵ", "khiêm tốn", "khiêu dâm", "khiêu vũ", "kho báu", "kho tàng", "khoa học", "khoai tây", "khoan dung", "khoái cảm", "khoáng chất", "khoáng sản", "khoản nợ", "khoản tiền", "khoảnh khắc", "khoẻ mạnh", "khu rừng", "khu trục", "khung cảnh", "khuynh hướng", "khuyến cáo", "khuyến khích", "khuyến nghị", "khuyết tật", "khuôn khổ", "khuôn mẫu", "khuôn mặt", "khuôn viên", "khuất phục", "khuếch đại", "khác biệt", "khách du", "khách mời", "khái quát", "khám phá", "khám xét", "khán giả", "kháng chiến", "kháng cự", "khâu đao", "khéo léo", "khí quyển", "khí đốt", "khí ấm", "khía cạnh", "khích lệ", "khó chịu", "khó hiểu", "khóa bồi", "khô cằn", "khô hạn", "khôn ngoan", "khơi bờ", "khả hãn", "khả năng", "khảo cổ", "khẩu pháo", "khẩu súng", "khắc họa", "khắc nghiệt", "khắp nơi", "khắt khe", "khẳng định", "khế ước", "khỉ đột", "khỏe mạnh", "khốc liệt", "khối u", "khống chế", "khổ nhỏ", "khổ sai", "khổng lồ", "khớp nối", "khởi hành", "khởi nghĩa", "khởi xướng", "khủng bố", "khủng hoảng", "khủng khiếp", "khủng long", "khứu giác", "khử nitơ", "kim cương", "kim loại", "kinh nguyệt", "kinh ngạc", "kinh phí", "kinh đô", "kiêm nhiệm", "kiên cường", "kiên cố", "kiên nhẫn", "kiên quyết", "kiên trì", "kiêu ngạo", "kiềm chế", "kiểm duyệt", "kiểm kê", "kéo dài", "kênh đào", "kêu gọi", "kìm hãm", "kích cỡ", "kích hoạt", "kích thích", "kích thước", "ký hiệu", "ký túc", "ký ức", "kĩ thuật", "kẹo cao", "kẻ săn", "kẻ thù", "kẻ địch", "kế thừa", "kết cấu", "kết dính", "kết hôn", "kết nạp", "kết tủa", "kị binh", "kịch liệt", "kỳ lạ", "kỵ binh", "kỷ lục", "kỹ lưỡng", "lai chéo", "lai tạo", "lan rộng", "lan tỏa", "lang thang", "lau khô", "leo núi", "leo trèo", "light novel", "linh hồn", "linh mục", "linh thiêng", "liên bang", "liên minh", "liên miên", "liên tục", "liều vắc", "liệt kê", "liệu thô", "lo lắng", "lo ngại", "lo sợ", "lo âu", "long đuôi", "loài chim", "loài chó", "loài cá", "loài côn", "loài tê", "loãng xương", "loại rau", "loại thuốc", "loại trừ", "loạn lưỡng", "loạt phim", "luyến ái", "luyện viên", "luân chuyển", "luận án", "luật pháp", "ly dị", "ly hôn", "ly khai", "làn sóng", "làn xe", "làng mạc", "làng quê", "lá chanh", "lá chắn", "lá cây", "lá cờ", "lá phiếu", "lá thư", "lái xe", "láng giềng", "lánh nạn", "lâm sàng", "lân cận", "lâu dài", "lâu đài", "lâu đời", "lây lan", "lây nhiễm", "lây truyền", "lãng mạn", "lãng phí", "lãnh chúa", "lãnh thổ", "lãnh tụ", "lò nướng", "lò phản", "lòng đỏ", "lôi cuốn", "lôi kéo", "lông cừu", "lông màu", "lông mượt", "lông nhung", "lông tơ", "lông xù", "lông đen", "lùn trắng", "lúa gạo", "lúa mì", "lúa mạch", "lăng mộ", "lĩnh vực", "lũ lụt", "lũng sông", "lơ lửng", "lưu huỳnh", "lưu vong", "lưu đày", "lương bổng", "lương thực", "lưới chuỗi", "lưỡi đao", "lưỡng cư", "lưỡng viện", "lược hỗn", "lược thuần", "lượng mưa", "lạc bộ", "lạm dụng", "lấp đầy", "lấy bối", "lấy cớ", "lần đầu", "lập luận", "lật đổ", "lắng nghe", "lắng đọng", "lắp ráp", "lễ bốc", "lễ cưới", "lễ hội", "lệnh cấm", "lỏng lẻo", "lốc xoáy", "lối chơi", "lối sống", "lồng tiếng", "lỗ hổng", "lỗ mũi", "lỗ đen", "lộn xộn", "lớp màng", "lớp mỏng", "lớp vỏ", "lời hứa", "lời khen", "lời khuyên", "lời kêu", "lời lẽ", "lời mời", "lời nguyền", "lời phỏng", "lở đất", "lợi ích", "lợn rừng", "lục địa", "lứa tuổi", "lừa bịp", "lừa đảo", "lữ đoàn", "lực lượng", "lực đẩy", "ma cà", "ma mút", "ma thuật", "ma trận", "ma túy", "mang thai", "mang tên", "mang tính", "mang đậm", "mau chóng", "mau lớn", "mc chương", "men xoắn", "minh họa", "miêu tả", "miếng thịt", "miền bắc", "miền núi", "miễn cưỡng", "miễn dịch", "miễn phí", "miễn thuế", "miệng núi", "mong đợi", "mua bán", "mua chuộc", "mua sắm", "muối ăn", "màn hình", "màu cam", "màu lông", "màu mỡ", "màu nâu", "màu sắc", "màu trắng", "màu tím", "màu vàng", "màu xanh", "màu xám", "màu đen", "màu đỏ", "mái tóc", "mái vòm", "mát mẻ", "máy bay", "máy bơm", "mâu thuẫn", "mãi mãi", "mãnh liệt", "mèo túi", "mét vuông", "món quà", "món súp", "món tráng", "món ăn", "móng guốc", "mô phỏng", "mô tả", "môn phái", "môn võ", "môn đệ", "mù chữ", "mùa khô", "mùa màng", "mùa mưa", "mùi hương", "mùi thơm", "múa rối", "mơ hồ", "mưu trưởng", "mạ vàng", "mạch máu", "mại dâm", "mạn tính", "mạng lưới", "mạnh mẽ", "mạo hiểm", "mảnh vỡ", "mảnh vụn", "mất khả", "mất mát", "mất tích", "mầm bệnh", "mẫn cảm", "mập miệng", "mật ong", "mật thám", "mậu dịch", "mắc bệnh", "mắc cạn", "mắc kẹt", "mắc rối", "mặt nạ", "mặt phẳng", "mặt trăng", "mặt trời", "mẹ đẻ", "mềm mại", "mệnh danh", "mệnh lệnh", "mệt mỏi", "mỏ dầu", "mối lo", "mối quan", "mối đe", "mồ côi", "mồ hôi", "mới mẻ", "mờ nhạt", "mở cửa", "mở màn", "mục đích", "mức độ", "mực nước", "neo đậu", "ngai vàng", "ngay lập", "nghe tin", "nghi lễ", "nghi ngờ", "nghi phạm", "nghi thức", "nghiêm cấm", "nghiêm khắc", "nghiêm ngặt", "nghiêm trọng", "nghiêm túc", "nghiền nát", "nghiệm lâm", "nghiệp dư", "nghèo khổ", "nghèo đói", "nghề nghiệp", "nghề nông", "nghệ sĩ", "nghệ thuật", "nghỉ dưỡng", "nghỉ hưu", "nghỉ mát", "nghỉ ngơi", "nghị sĩ", "nghị viện", "ngoại giao", "ngoại trừ", "ngoại ô", "nguy cơ", "nguy hiểm", "nguyên soái", "nguyên tố", "nguyên tử", "nguyên vẹn", "nguyện vọng", "nguồn cung", "nguồn gốc", "nguồn tài", "ngà voi", "ngành chăn", "ngành công", "ngành nghề", "ngây thơ", "ngón chân", "ngón tay", "ngôi chùa", "ngôi làng", "ngôi mộ", "ngôi đền", "ngôn ngữ", "ngăn chặn", "ngăn cản", "ngăn ngừa", "ngũ cốc", "ngư dân", "ngư lôi", "ngưng tụ", "ngưỡng mộ", "ngược đãi", "ngạc nhiên", "ngạn sông", "ngẫu nhiên", "ngập lụt", "ngập nước", "ngắn gọn", "ngắn ngủi", "ngọn lửa", "ngọn núi", "ngọn tháp", "ngọn đồi", "ngọt ngào", "ngộ độc", "ngụ ý", "ngừng bắn", "ngừng hoạt", "ngữ liệu", "ngựa vằn", "ngựa đực", "nham thạch", "nhan đề", "nhanh nhẹn", "nhiên liệu", "nhiếp chính", "nhiếp ảnh", "nhiễm sắc", "nhiễm trùng", "nhiệm kỳ", "nhiệt đới", "nhung đen", "nhà ga", "nhà khoa", "nhà phê", "nhà thờ", "nhà tù", "nhà vua", "nhân dân", "nhân vật", "nhút nhát", "nhơ nhuốc", "nhường ngôi", "nhượng bộ", "nhượng quyền", "nhạc cụ", "nhạc rock", "nhạc sĩ", "nhảy múa", "nhấn chìm", "nhậm chức", "nhập cư", "nhập ngũ", "nhắc nhở", "nhắm mục", "nhắn tin", "nhẵn nhụi", "nhẹ nhàng", "nhịp tim", "nhỏ bé", "nhộn nhịp", "niêm phong", "niêm yết", "niên hiệu", "niên đại", "niềm tin", "niềm vui", "nung chảy", "nung nóng", "nuôi bò", "nuôi cấy", "nuôi dưỡng", "nuôi lợn", "nuôi nhốt", "nâng cao", "nâu nhạt", "nâu đỏ", "ném bom", "nét đặc", "nêu rõ", "nòi chó", "nòng cốt", "nóng chảy", "nóng nảy", "nô lệ", "nô tỳ", "nôn mửa", "nông dân", "nông thôn", "núi lửa", "núi ngầm", "núm vú", "nút giao", "nút mạng", "năng khiếu", "nơi trú", "nương nhờ", "nước hoa", "nước láng", "nước mắm", "nước ngọt", "nước xốt", "nạn diệt", "nạn nhân", "nạn đói", "nạp đạn", "nảy sinh", "nấu chảy", "nấu ăn", "nắm giữ", "nắm quyền", "nặng nề", "nền kinh", "nền móng", "nền văn", "nọc độc", "nối dõi", "nối ngôi", "nồng nhiệt", "nổ súng", "nổi bật", "nổi dậy", "nổi giận", "nổi loạn", "nổi tiếng", "nỗ lực", "nỗi sợ", "nỗi đau", "nội tạng", "nộp thuế", "nộp đơn", "nới lỏng", "nửa đêm", "nữ ngự", "nữ thần", "nữ tính", "oanh tạc", "oxy hóa", "pha hưng", "pha trầm", "pha trộn", "phe phái", "phi tần", "phiên họp", "phiên tòa", "phiêu lưu", "phiến lá", "phiến đá", "phiếu bầu", "pho mát", "pho tượng", "phong cách", "phong phú", "phong trào", "phong tỏa", "phu nhân", "phun trào", "phàn nàn", "phá hoại", "phá hủy", "phá vỡ", "phác thảo", "phán quyết", "phán đoán", "pháo binh", "pháo dã", "pháo đài", "phát hiện", "phát huy", "phát hành", "phát sóng", "phát xít", "phân biệt", "phân bón", "phân bố", "phân chia", "phân hủy", "phân loại", "phân rã", "phân tán", "phân tử", "phép đo", "phê bình", "phê chuẩn", "phê phán", "phía bắc", "phía nam", "phía tây", "phía đông", "phòng ngừa", "phòng ngự", "phòng thí", "phòng thủ", "phóng hỏa", "phóng xạ", "phù sa", "phù thủy", "phù điêu", "phơi nhiễm", "phương ngữ", "phương tiện", "phạm nhân", "phạm trù", "phạm tội", "phạm vi", "phản bội", "phản chiếu", "phản xạ", "phản ánh", "phản đối", "phản ứng", "phần lớn", "phẫn nộ", "phẫu thuật", "phế phụ", "phế quản", "phế truất", "phỏng đoán", "phối giống", "phổ biến", "phổ quát", "phổ thông", "phớt lờ", "phụ huynh", "phụ nữ", "phụ thuộc", "phụ tá", "phục hồi", "phức hợp", "polar low", "quan sát", "quan điểm", "quang phổ", "quay phim", "quay quanh", "quay trở", "quen thuộc", "quy hoạch", "quy tắc", "quyên góp", "quyến rũ", "quyết liệt", "quyền kiểm", "quyền lực", "quái thú", "quái vật", "quán bar", "quán cà", "quân phiệt", "quân đội", "quãng thời", "quãng đường", "quét mìn", "quét sạch", "quê hương", "quê nhà", "quê quán", "quả bom", "quả kiwi", "quả trứng", "quảng bá", "quấy rối", "quần vợt", "quần áo", "quần đảo", "quốc gia", "quỹ đạo", "ranh giới", "rau cỏ", "ref name", "robot delta", "ruộng đất", "ruột non", "ràng buộc", "rào cản", "rác thải", "rèn luyện", "rò rỉ", "rõ nét", "rõ rệt", "rút gọn", "rút khỏi", "rút lui", "rút ngắn", "răng cưa", "răng cửa", "răng hàm", "răng mấu", "răng nanh", "rượu vang", "rạn nứt", "rạn san", "rạp chiếu", "rải rác", "rậm rạp", "rắc rối", "rẻ tiền", "rễ cây", "rễ thần", "rối loạn", "rộng khắp", "rộng rãi", "rời bỏ", "rời khỏi", "rời rạc", "rừng rậm", "rửa sạch", "rửa tội", "rực rỡ", "sa mạc", "sa thạch", "sa thải", "sai lầm", "sai lệch", "sai sứ", "san hô", "sinh sống", "sol khí", "song song", "soạn nhạc", "soạn thảo", "suy giảm", "suy nghĩ", "suy sụp", "suy thoái", "suy yếu", "suy đoán", "suất thấp", "sàn giao", "sáng lập", "sáng sớm", "sáng tác", "sáp nhập", "sát hại", "sân bay", "sân khấu", "sân vận", "sâu sắc", "sóc sức", "sói đen", "sóng xung", "súng cầm", "súng cối", "súng hỏa", "săn bắn", "săn bắt", "săn cáo", "săn lùng", "săn mồi", "sơ khách", "sơ sinh", "sơ tán", "sư đoàn", "sưu tầm", "sưu tập", "sương khói", "sương mù", "sườn núi", "sườn trái", "sắc ký", "sắc lệnh", "sắc nét", "sắc tộc", "sắc đẹp", "sắt xuyên", "sẵn sàng", "sốc phản", "sống sót", "sốt rét", "sốt thấp", "sở dĩ", "sở dữ", "sợ hãi", "sợi carbon", "sợi dây", "sợi thủy", "sụp đổ", "sụt giảm", "sủng ái", "sứ giả", "sứ quán", "sức gió", "sức khoẻ", "sừng tê", "sửa đổi", "sữa mẹ", "sự trỗi", "tai họa", "tai nạn", "tam giác", "tan chảy", "tan rã", "tan vỡ", "tang lễ", "tay cầm", "tay vợt", "tay đua", "thai nhi", "tham chiếu", "tham mưu", "tham nhũng", "tham vọng", "thang đo", "thanh niên", "thanh trừng", "thanh đao", "thao túng", "thi hài", "thi tuyển", "thi đấu", "thi đỗ", "thiên nhiên", "thiêng liêng", "thiêu kết", "thiết giáp", "thiết lập", "thiếu hụt", "thiếu niên", "thiếu oxy", "thiếu sót", "thiếu thốn", "thiếu tá", "thiểu số", "thiệt hại", "thiệt mạng", "thoái vị", "thoát khỏi", "thoại di", "thoả thuận", "thoải mái", "thu hoạch", "thu hút", "thu hẹp", "thu hồi", "thu thuế", "thu thập", "thua chạy", "thua trận", "thung lũng", "thuyên chuyển", "thuyết phục", "thuyền buôn", "thuôn dài", "thuôn tròn", "thuần chủng", "thuần túy", "thuận lợi", "thuận tiện", "thuật ngữ", "thuế ruộng", "thuốc chống", "thuốc chữa", "thuốc kháng", "thuốc phiện", "thuốc súng", "thuốc thử", "thuốc trừ", "thuộc huyện", "thuộc địa", "thành lập", "thành tựu", "thác dầu", "thác gỗ", "thác mỏ", "thái hậu", "thái thú", "thám hiểm", "tháo chạy", "tháo dỡ", "tháp pháo", "tháp tùng", "thâm canh", "thâm hụt", "thâm nhập", "thân gỗ", "thân rễ", "thân thiện", "thây ma", "thí dụ", "thí nghiệm", "thích hợp", "thích nghi", "thính giác", "thô xanh", "thông minh", "thông thạo", "thù hận", "thù địch", "thùy tràng", "thú cưng", "thúc giục", "thúc đẩy", "thăm dò", "thăng hạng", "thơ ấu", "thơm ngon", "thư giãn", "thư viện", "thương tiếc", "thương vong", "thương xót", "thượng nghị", "thượng đỉnh", "thạc sĩ", "thạo tiếng", "thả bom", "thả neo", "thảm họa", "thảm khốc", "thảm sát", "thảo mộc", "thảo phạt", "thấp khớp", "thấp tim", "thất bại", "thất vọng", "thấu ngược", "thần kinh", "thần thoại", "thầy thuốc", "thẩm mỹ", "thẩm phán", "thẩm quyền", "thẩm thấu", "thẩm vấn", "thậm chí", "thận trọng", "thập cẩm", "thập kỷ", "thập niên", "thập đỏ", "thắng lợi", "thắt lưng", "thằn lằn", "thẳng thắn", "thẳng đứng", "thặng dư", "thềm lục", "thể thao", "thệ nhậm", "thỉnh cầu", "thỉnh thoảng", "thị trấn", "thịnh vượng", "thịt bê", "thịt bò", "thịt chuột", "thịt gà", "thịt lợn", "thỏa hiệp", "thỏa mãn", "thỏa thuận", "thống đốc", "thờ cúng", "thờ phụng", "thời kì", "thợ mỏ", "thợ săn", "thợ thủ", "thụ phấn", "thụy hiệu", "thủ dâm", "thủ lĩnh", "thủ tướng", "thủ đô", "thủy thủ", "thủy tinh", "thức ăn", "thừa kế", "thừa nhận", "thử thách", "thực phẩm", "thực tiễn", "tia vây", "tim mạch", "tin cậy", "tin nhắn", "tin tưởng", "tin đồn", "tinh khiết", "tinh nhuệ", "tinh vân", "tiêm kích", "tiêm vắc", "tiên tri", "tiêu biểu", "tiêu diệt", "tiêu dùng", "tiêu hao", "tiêu tốn", "tiến hành", "tiến sĩ", "tiếng lóng", "tiếng tăm", "tiếng ồn", "tiếp cận", "tiếp xúc", "tiết lộ", "tiết xấu", "tiềm năng", "tiềm ẩn", "tiền bạc", "tiền giấy", "tiền tệ", "tiểu bang", "tiểu thuyết", "tiểu đoàn", "tiệm cận", "tiện truyền", "tiện ích", "toa xe", "tom yum", "toà án", "tra tấn", "trang phục", "trang trí", "trang trại", "tranh chấp", "tranh cãi", "tranh cử", "tranh giành", "tranh luận", "trao trả", "trao tặng", "trinh nữ", "trinh sát", "triết học", "triều cống", "triều đình", "triều đại", "triệt thoái", "triệt tiêu", "trung tâm", "trung ương", "truy cập", "truy kích", "truy lùng", "truy tặng", "truy tố", "truy đuổi", "truyền bá", "truyền hình", "truyền nhiễm", "truyền thuyết", "truyền thống", "truyện tranh", "tràn ngập", "trái cây", "trái ngược", "trái tim", "tráng lệ", "tráng men", "tráng miệng", "tránh khỏi", "tránh xa", "trâu bò", "trì hoãn", "trì trệ", "trình duyệt", "trích dẫn", "trò chuyện", "trò chơi", "trò lừa", "trò đùa", "trôi dạt", "trông coi", "trông giống", "trùng sốt", "trùng tu", "trú ẩn", "trúc sư", "trúng cử", "trúng tuyển", "trưng bày", "trưởng lão", "trại giam", "trạng thái", "trả lời", "trả phí", "trả thù", "trả tiền", "trả đũa", "trải dài", "trấn áp", "trầm cảm", "trầm trọng", "trầm tích", "trận chiến", "trận đánh", "trận đấu", "trẻ mồ", "trẻ sơ", "trọn vẹn", "trốn khỏi", "trốn sang", "trốn thoát", "trốn tránh", "trống rỗng", "trống đồng", "trồng cây", "trồng lúa", "trồng rừng", "trồng trọt", "trỗi dậy", "trở thành", "trợ giúp", "trụ cột", "trụ trì", "trục hạm", "trục trặc", "trục xuất", "trứng gà", "trừ sâu", "trừng phạt", "trừu tượng", "trực thuộc", "trực thăng", "tu hú", "tu sĩ", "tu sửa", "tu viện", "tuyên bố", "tuyên thệ", "tuyến phòng", "tuyến đường", "tuyển chọn", "tuyển cử", "tuyển mộ", "tuyệt chủng", "tuyệt vọng", "tuyệt vời", "tuyệt đối", "tuân thủ", "tuổi già", "tuổi thọ", "tài nguyên", "tài sản", "tàn bạo", "tàn dư", "tàn khốc", "tàn nhẫn", "tàn phá", "tàn sát", "tàn ác", "tàu chở", "tàu khu", "tàu ngầm", "tàu quét", "tàu sân", "tàu thuyền", "tàu vận", "tác dụng", "tác giả", "tác phẩm", "tác động", "tách biệt", "tách khỏi", "tách rời", "tái chế", "tái tạo", "tái đắc", "tán xạ", "táo bạo", "táo tây", "tâm hồn", "tâm linh", "tâm trạng", "tây chiên", "tê giác", "tê liệt", "tên gọi", "tên lửa", "tìm cách", "tìm hiểu", "tìm kiếm", "tình cảm", "tình cờ", "tình dục", "tình trạng", "tình yêu", "tích lũy", "tích trữ", "tích tụ", "tín hiệu", "tín hữu", "tín ngưỡng", "tín nhiệm", "tín đồ", "tính chất", "tính luyến", "tính toán", "tính xách", "tò mò", "tòa nhà", "tòa án", "tôn giáo", "tôn sùng", "tôn trọng", "tôn vinh", "tông cốt", "tù binh", "tù nhân", "tùy chỉnh", "tùy chọn", "tùy thuộc", "tùy tùng", "túc xá", "túi nhựa", "tăng gấp", "tăng vọt", "tĩnh mạch", "tư cách", "tư duy", "tư lệnh", "tư thục", "tư tưởng", "tương đương", "tương đối", "tương ứng", "tước hiệu", "tước xứ", "tưới tiêu", "tướng lĩnh", "tường thuật", "tưởng nhớ", "tưởng niệm", "tượng trưng", "tạm dịch", "tạm giam", "tạm thời", "tạp chí", "tả ngạn", "tảng đá", "tấm bia", "tấm gương", "tấm vải", "tấn công", "tầm bắn", "tầm quan", "tầm vóc", "tầm xa", "tần suất", "tần số", "tầng lớp", "tẩm bột", "tẩy chay", "tẩy rửa", "tận dụng", "tận mắt", "tập hợp", "tắc nghẽn", "tặng danh", "tặng thưởng", "tế bào", "tể tướng", "tễ học", "tỉnh lỵ", "tị nạn", "tịch thu", "tọa lạc", "tọa độ", "tỏ lòng", "tố cáo", "tốc pha", "tối cao", "tốn kém", "tốt bụng", "tốt nghiệp", "tốt đẹp", "tồi tệ", "tổn hại", "tổn thương", "tổn thất", "tổng cộng", "tổng quát", "tổng thống", "tổng tuyển", "tộc thiểu", "tội lỗi", "tội phạm", "tội ác", "tờ báo", "tụ họp", "tụ tập", "tử carbon", "tử vong", "tựa game", "tựa đề", "ung thư", "uy hiếp", "uy tín", "uyển chuyển", "uốn cong", "uống rượu", "va chạm", "vai diễn", "vang dội", "ven biển", "ven sông", "vi khuẩn", "vi phạm", "vi ống", "vinh danh", "vinh dự", "viêm da", "viêm gan", "viêm màng", "viêm phổi", "viếng thăm", "viết kịch", "viết tắt", "viễn chinh", "viễn tưởng", "viễn vọng", "voi ma", "voi răng", "vui chơi", "vui mừng", "vui vẻ", "vuông góc", "vàng nhạt", "vành đai", "vách đá", "ván cờ", "ván đấu", "vây hãm", "vây lưng", "vòi phun", "vòng quanh", "vòng tròn", "vòng vây", "vóc dáng", "vô hiệu", "vô tuyến", "vô địch", "võ nghệ", "võ sư", "võ thuật", "vùng biển", "vùng duyên", "vùng lân", "vùng ven", "vùng đất", "vú căng", "văn hoá", "văn minh", "vĩ cầm", "vĩ mô", "vĩ tuyến", "vĩ đại", "vĩnh cửu", "vĩnh viễn", "vũ khí", "vũ trang", "vũ trụ", "vương miện", "vườn bách", "vườn quốc", "vườn thú", "vượt sông", "vượt trội", "vạn quân", "vảy xương", "vất vả", "vận tốc", "vận động", "vật chất", "vật hoang", "vắt sữa", "vẹt mào", "vẻ đẹp", "vết cắn", "vết nứt", "vết thương", "vệ tinh", "vị ngọt", "vị pharaon", "vị trí", "vị vua", "vỏ bánh", "vỏ hải", "vỏ lục", "vội vàng", "vội vã", "vở kịch", "vợ chồng", "vụ phun", "vụ tai", "vụ thảm", "vụ xả", "vững chắc", "vững vàng", "vực ven", "xa lạ", "xa lộ", "xa xôi", "xa xưa", "xa xỉ", "xanh lam", "xanh lá", "xanh lục", "xe buýt", "xe bọc", "xe chở", "xe cộ", "xe lăn", "xe tăng", "xe tải", "xe đạp", "xem xét", "xen kẽ", "xi lanh", "xi măng", "xinh đẹp", "xoay chiều", "xoay quanh", "xoáy thuận", "xoắn ốc", "xung kích", "xung quanh", "xung đột", "xuyên suốt", "xuất bản", "xuất hiện", "xuất sắc", "xà lách", "xác suất", "xác ướp", "xách tay", "xáo trộn", "xâm chiếm", "xâm lăng", "xâm lược", "xâm lấn", "xâm nhập", "xâm phạm", "xây cất", "xét xử", "xí nghiệp", "xích đạo", "xóa bỏ", "xóa sổ", "xói mòn", "xúc phạm", "xúc xích", "xúp cà", "xăng dầu", "xưng đế", "xương sườn", "xương sống", "xương đùi", "xường xám", "xưởng tàu", "xạ hương", "xả súng", "xấp xỉ", "xấu hổ", "xấu xa", "xếp hạng", "xứng đáng", "xử bắn", "xử tử", "y tá", "yên tĩnh", "yêu mến", "yêu quái", "yêu thích", "yêu đương", "yếu kém", "yếu đuối", "yếu ớt", "yểm hộ", "yểm trợ", "ác liệt", "ám sát", "ám ảnh", "ánh nâu", "ánh nắng", "áo choàng", "áo giáp", "áp bức", "áp suất", "áp thấp", "âm lịch", "âm mưu", "âm nhạc", "âm thanh", "ân xá", "ép buộc", "ép đùn", "ôn hòa", "ôn đới", "ý nghĩa", "ăn cắp", "ăn cỏ", "ăn kiêng", "ăn kèm", "ăn mòn", "ăn mừng", "ăn thô", "ăn thịt", "ăn uống", "đa dạng", "đa giác", "đa số", "đam mê", "đau buồn", "đau khổ", "đau tim", "đau đớn", "đe doạ", "đe dọa", "đem quân", "đeo băng", "điên cuồng", "điêu khắc", "điển hình", "điện tử", "điện ảnh", "đo lường", "đo đạc", "đoàn quân", "đoàn thám", "đoàn xe", "đoạn lặp", "đoạn video", "đoạt giải", "đoạt lấy", "đun sôi", "đuôi chùy", "đuông dừa", "đài phun", "đàm phán", "đàn hương", "đàn áp", "đào hang", "đào tẩu", "đá cẩm", "đá vôi", "đám cháy", "đám tang", "đám đông", "đáng kể", "đáng ngạc", "đáng sợ", "đáng tiếc", "đánh bại", "đánh chiếm", "đánh chìm", "đánh cắp", "đánh dấu", "đánh dẹp", "đánh giặc", "đánh vần", "đánh úp", "đánh đuổi", "đánh đập", "đáy biển", "đình trệ", "đích thân", "đính hôn", "đòi hỏi", "đòn tấn", "đón nhận", "đóng băng", "đóng cửa", "đóng góp", "đóng hộp", "đóng vai", "đô la", "đô thị", "đô đốc", "đôi mắt", "đúc tiền", "đúng đắn", "đăng kí", "đăng quang", "đăng tải", "đĩa bay", "đĩa đơn", "đĩa đệm", "đơn lẻ", "đơn thuần", "đường cong", "đường hầm", "đường ray", "đường sá", "đường sắt", "đại biểu", "đại bàng", "đại diện", "đại phu", "đại tá", "đạn dược", "đạn pháo", "đạo diễn", "đạo đức", "đạt cảm", "đảm nhiệm", "đảm trách", "đảng phái", "đảo ngược", "đất nung", "đất sét", "đất đai", "đấu tranh", "đầm lầy", "đầu bếp", "đẩy lui", "đẩy lùi", "đẩy ngược", "đẫm máu", "đập tan", "đậu nành", "đậu nướng", "đậu phộng", "đậu xanh", "đắc cử", "đắt tiền", "đẳng cấu", "đặc biệt", "đặc trưng", "đặc điểm", "đặt lườn", "đặt tên", "đẹp đẽ", "đẻ cừu", "đẻ trứng", "đề cập", "đề cử", "đề xướng", "đền bù", "đền thờ", "đệ trình", "đệ tử", "đỉnh nhọn", "đỉnh núi", "địa bàn", "địa điểm", "địch bóng", "địch cờ", "định cư", "đỏ trứng", "đối nghịch", "đối phó", "đối phương", "đối tượng", "đối xứng", "đối xử", "đống đổ", "đốt cháy", "đốt sống", "đốt xương", "đồ gốm", "đồ hoạ", "đồ họa", "đồ sành", "đồ sộ", "đồ thị", "đồ uống", "đồ đạc", "đồi dốc", "đồi núi", "đồn trú", "đồn điền", "đồng cỏ", "đồng xu", "đồng ý", "đổ bộ", "đổ lỗi", "đổ nát", "đổi tên", "độ bền", "độ cao", "độ mol", "độ nhạy", "độ sứ", "độ đục", "độc lập", "độc tấu", "độc tố", "độc đáo", "đội bóng", "đội tuyển", "động cơ", "đột biến", "đột kích", "đột ngột", "đột phá", "đời sống", "đỡ đẻ", "đụng độ", "đứa trẻ", "đức hạnh", "đứng dậy", "đứng đầu", "đứt gãy", "ưa chuộng", "ưa thích", "ưu hóa", "ưu tú", "ước mơ", "ước tính", "ảnh chụp", "ảnh hưởng", "ảo tưởng", "ấm áp", "ấn tượng", "ấu trùng", "ẩm thực", "ẩm ướt", "ẩn náu", "ống nghe", "ống nghiệm", "ủng hộ", "ủy ban", "ức chế", "ứng cử"],
++    "phrase_open_end": ["dòng", "loại", "kiểu", "số", "nhóm", "chỗ", "lần", "con", "cuộc", "sự", "việc", "cách", "bài", "phần", "khối", "mảng", "mức", "quá", "niềm", "nỗi", "cây", "buổi", "ngành", "vụ", "bộ", "câu", "từng", "chiếc", "thuộc", "gồm", "trở", "khoản", "mặt", "đi", "đến", "vào", "ra"],
++    "topic_what_about": ["vậy còn", "thế còn", "thế thì còn", "vậy thì còn", "ừ vậy còn", "ờ vậy còn", "còn", "how about", "what about"],
++    "topic_what_ends": ["thì sao", "thì thế nào", "thì như thế nào", "là gì"],
++    "leaf_chatter": ["kênh youtube", "youtube", "video", "like", "subscribe", "đăng ký kênh", "bình luận", "chia sẻ kênh", "theo dõi kênh", "quay trở lại với", "quay lại chương trình", "xin chào", "chào mừng", "cảm ơn", "cám ơn", "hẹn gặp lại", "nhắn tin", "channel", "thanks", "thank you", "welcome"],
++    "labels": {"vi": {"decisions": "Quyết định", "actions": "Việc cần làm", "main": "Ý chính", "meeting": "Cuộc họp", "opening": "Mở đầu", "closing": "Kết luận"}, "en": {"decisions": "Decisions", "actions": "Action items", "main": "Key points", "meeting": "Meeting", "opening": "Introduction", "closing": "Wrap-up"}}
+   }/*M2M-DATA-END*/;
+   if (typeof module === 'object' && module.exports) module.exports = DATA;
+   else root.M2M_ENGINE_DATA = DATA;
+diff --git a/app/textutil.py b/app/textutil.py
+index ac8b129..f7fcda3 100644
+--- a/app/textutil.py
++++ b/app/textutil.py
+@@ -23,6 +23,8 @@ ABBREVIATIONS = set(DATA["abbreviations"])
+ HONORIFICS = set(DATA["honorifics"])
+ PHRASE_EDGE_STOP = set(DATA["phrase_edge_stop"])
+ COMPOUNDS = set(DATA["vi_lexicon"]) | set(DATA["vi_stop_phrases"])
++# thêm các cặp âm tiết hay đi liền nhau, học từ văn bản: chỉ để không cắt ở giữa, không dùng để tách từ khóa
++PAIRS = COMPOUNDS | set(DATA["vi_pairs"])
+ # cụm thời hạn ("trước thứ năm tuần sau", "cuối tuần này"): dùng chung với heuristic.find_due
+ DUE_RE = re.compile("|".join("(?:" + pattern + ")" for pattern in DATA["due_patterns"]))
+ 
+@@ -124,6 +126,135 @@ def round_half_up(value: float) -> int:
+     return int(math.floor(value + 0.5))
+ 
+ 
++# ---------------------------------------------- số đọc bằng chữ -> chữ số
++_ONES = {"không": 0, "một": 1, "mốt": 1, "hai": 2, "ba": 3, "bốn": 4, "tư": 4, "năm": 5, "lăm": 5, "nhăm": 5, "sáu": 6, "bảy": 7,
++         "bẩy": 7, "tám": 8, "chín": 9}
++_POINTS = {"phẩy", "phảy", "chấm"}
++_THOUSANDS = {"nghìn", "ngàn"}
++_SCALES = {"mười", "mươi", "trăm", "nghìn", "ngàn", "triệu", "tỷ", "tỉ"}
++_COUNTED = {"quý", "tháng", "câu", "phần", "thứ", "số", "lớp", "bài", "trang", "chương", "mục", "ngày"}
++
++
++def _below_hundred(low: list[str], i: int) -> tuple[int, int]:
++    """(giá trị, số từ) của số 10-99 bắt đầu tại i; không phải thì (-1, 0)."""
++    n = len(low)
++    if i >= n:
++        return -1, 0
++    if low[i] == "mười":
++        if i + 1 < n and low[i + 1] in _ONES and low[i + 1] not in ("không", "mốt", "tư"):
++            if low[i + 1] == "năm" or (i + 2 < n and low[i + 2] == "mươi"):
++                return 10, 1        # "mười năm": mười năm trời, không phải 15
++            return 10 + _ONES[low[i + 1]], 2
++        return 10, 1
++    if low[i] in _ONES and 2 <= _ONES[low[i]] and low[i] not in ("mốt", "lăm", "nhăm", "tư"):
++        tens = _ONES[low[i]] * 10
++        if i + 1 < n and low[i + 1] in ("mươi", "mười"):
++            if i + 2 < n and low[i + 2] in _ONES and low[i + 2] not in ("không", "năm"):
++                return tens + _ONES[low[i + 2]], 3
++            return tens, 2
++        if i + 1 < n and low[i + 1] in ("mốt", "tư", "lăm", "nhăm"):
++            return tens + _ONES[low[i + 1]], 2
++    return -1, 0
++
++
++def _below_thousand(low: list[str], i: int) -> tuple[int, int]:
++    n = len(low)
++    if i + 1 < n and low[i] in _ONES and low[i + 1] == "trăm":
++        value = _ONES[low[i]] * 100
++        j = i + 2
++        if j + 1 < n and low[j] in ("linh", "lẻ") and low[j + 1] in _ONES:
++            return value + _ONES[low[j + 1]], 4
++        rest, size = _below_hundred(low, j)
++        if size > 0:
++            return value + rest, 2 + size
++        if j + 1 < n and low[j] in _ONES and low[j + 1] in _ONES and low[j + 1] != "năm":
++            return value + 10 * _ONES[low[j]] + _ONES[low[j + 1]], 4     # "không trăm hai hai"
++        return value, 2
++    return _below_hundred(low, i)
++
++
++def _spoken_number(low: list[str], i: int) -> tuple[str, int]:
++    """Số đọc bằng chữ bắt đầu tại i: (viết bằng chữ số, số từ). Chỉ nhận khi chắc chắn là số: có "mươi", "trăm", "phẩy", "phần trăm"
++    hoặc ít nhất ba chữ số đọc rời ("hai không hai hai"); "hai ba người", "năm nay" thì để nguyên."""
++    n = len(low)
++    value, size = _below_thousand(low, i)
++    if size > 0 and i + size < n and low[i + size] in _THOUSANDS:
++        rest, more = _below_thousand(low, i + size + 1)
++        if more > 0 and (rest >= 100 or low[i + size + 1] == "không"):
++            return str(value * 1000 + rest), size + 1 + more
++        return str(value), size     # "năm mươi nghìn" -> "50 nghìn"
++    if size == 0 and i + 1 < n and low[i] in _ONES and low[i + 1] in _THOUSANDS:
++        rest, more = _below_thousand(low, i + 2)
++        if more > 0 and (rest >= 100 or low[i + 2] == "không"):
++            return str(_ONES[low[i]] * 1000 + rest), 2 + more
++        return "", 0
++    text = str(value) if size > 0 else ""
++    if size == 0:
++        j = i
++        while j < n and low[j] in _ONES and low[j] not in ("mốt", "lăm", "nhăm") and j - i < 6:
++            j += 1
++        if j < n and j > i and (low[j] in _THOUSANDS or low[j] in ("trăm", "mươi", "triệu", "tỷ", "tỉ")):
++            j -= 1              # chữ số cuối thuộc về số đứng sau: "quý hai năm | hai nghìn..."
++        run = j - i
++        # "năm hai không hai hai": chữ "năm" là năm tháng; "quý một | hai không hai hai": "một" thuộc về "quý"
++        if run >= 4 and (low[i] == "năm" or (run >= 5 and i > 0 and low[i - 1] in _COUNTED)):
++            return "", 0
++        if run == 3 and "năm" in low[i:j]:
++            return "", 0            # "quý một năm hai..."
++        follow = low[j] if j < n else ""
++        if run >= 3 or (run >= 1 and (follow in _POINTS and j + 1 < n and (low[j + 1] in _ONES or low[j + 1] == "mười")
++                                      or (follow == "phần" and j + 1 < n and low[j + 1] == "trăm"))):
++            if run == 2 and low[i] == "năm":
++                return "", 0
++            for k in range(i, j):
++                text += str(_ONES[low[k]])
++            size = run
++    if size == 0:
++        return "", 0
++    j = i + size
++    if j + 1 < n and low[j] in _POINTS and (low[j + 1] in _ONES or low[j + 1] == "mười"):
++        tail, more = _below_hundred(low, j + 1)
++        if more == 0:
++            k = j + 1
++            tail_text = ""
++            while k < n and low[k] in _ONES and k - j <= 3 and not (k > j + 1 and low[k] == "năm"):
++                tail_text += str(_ONES[low[k]])
++                k += 1
++            if k < n and low[k] == "năm" and tail_text == "0":
++                tail_text += "5"
++                k += 1
++            more = k - j - 1
++        else:
++            tail_text = str(tail)
++        text += "," + tail_text
++        j += 1 + more
++    if j + 1 < n and low[j] == "phần" and low[j + 1] == "trăm":
++        text += "%"
++        j += 2
++    return text, j - i
++
++
++def digits_for_words(text: str) -> str:
++    """"tăng sáu mươi mốt phẩy hai phần trăm" -> "tăng 61,2%", "quý một năm hai không hai hai" -> "quý một năm 2022"."""
++    words = ws_words(text)
++    low = [strip_punct(w).lower() for w in words]
++    out: list[str] = []
++    i = 0
++    while i < len(words):
++        number, size = _spoken_number(low, i) if low[i] in _ONES or low[i] == "mười" else ("", 0)
++        if size > 1:
++            last = words[i + size - 1]
++            keep = len(last)
++            while keep > 0 and last[keep - 1] in ",.;:!?":
++                keep -= 1
++            out.append(number + last[keep:])
++            i += size
++        else:
++            out.append(words[i])
++            i += 1
++    return " ".join(out)
++
++
+ # ------------------------------------------------------------- khớp cụm từ
+ def build_index(phrases: list[list[str]]) -> dict[str, list[list[str]]]:
+     """Từ đầu tiên -> các cụm (mỗi cụm là danh sách từ), cụm dài xếp trước."""
+@@ -241,83 +372,293 @@ def segment_phrases(phrases: list[str]) -> dict[str, list[list[str]]]:
+ _MARKERS = build_index([m.split(" ") for m in DATA["discourse_markers"]])
+ 
+ 
+-def due_overhang(bare: list[str], end: int) -> int:
+-    """Cắt ngay trước bare[end] mà rơi vào giữa một cụm thời hạn ("thứ năm | tuần sau", "hạn là cuối | tuần này"): số từ
+-    cần giữ thêm cho trọn cụm (tối đa 5); không thì 0. bare: các từ đã viết thường, bỏ dấu câu."""
+-    lo = max(0, end - 5)
+-    hi = min(len(bare), end + 5)
+-    if end <= lo or end >= hi:
+-        return 0
++# ------------------------------------------------- lời dẫn sang ý mới
++def _phrases(key: str) -> dict[str, list[list[str]]]:
++    return build_index([phrase.split(" ") for phrase in DATA[key]])
++
++
++_SHIFTS = _phrases("topic_shifts")
++_ITEMS = _phrases("topic_items")
++_NUMBERED = _phrases("topic_numbered")
++_ORDINALS = _phrases("topic_ordinals")
++_NUMBERS = _phrases("topic_numbers")
++SOFT_LEAD = set(DATA["topic_soft_lead"])
++_YEAR_WORDS = {"nay", "ngoái", "sau", "trước", "tới", "học", "mới", "đó", "ấy", "này"}
++
++
++def item_at(bare: list[str], i: int) -> int:
++    """"ưu điểm thứ hai", "câu hỏi cuối cùng", "phần 2", "bước ba" bắt đầu tại i: số từ của cụm; không phải thì 0.
++    Phải có danh từ đứng trước nên "thứ hai" (ngày trong tuần) không bị nhầm."""
++    n = len(bare)
++    if i > 0 and (bare[i - 1] + " " + bare[i]) in COMPOUNDS:
++        return 0        # "chú ý | một chút", "kết quả": danh từ là đuôi của một từ ghép
++    size = match_at(bare, i, _ITEMS)
++    if size > 0 and i + size < n:
++        more = match_at(bare, i + size, _ORDINALS)
++        if more > 0:
++            return size + more
++    size = match_at(bare, i, _NUMBERED)
++    if size > 0 and i + size < n:
++        j = i + size
++        more = match_at(bare, j, _NUMBERS)
++        if more > 0:
++            end = j + more
++            if end < n:
++                if (bare[end - 1] + " " + bare[end]) in COMPOUNDS:
++                    return 0    # "ý một chút", "câu hai bên"
++                if bare[end - 1] == "năm" and (bare[end] in _YEAR_WORDS or bare[end].isdigit()):
++                    return 0    # "bài năm ngoái", "phần năm 2026"
++            return size + more
++    return 0
++
++
++def shift_at(bare: list[str], i: int) -> int:
++    """Lời dẫn chắc chắn sang ý mới bắt đầu tại i ("chuyển sang", "về phần", "câu hỏi thứ hai"): số từ; không có thì 0."""
++    size = match_at(bare, i, _SHIFTS)
++    if size > 0 and not (i > 0 and (bare[i - 1] + " " + bare[i]) in COMPOUNDS):
++        return size
++    return item_at(bare, i)
++
++
++def _shift_starts(bare: list[str]) -> list[bool]:
++    """Chỗ nên cắt một câu quá dài: ngay trước lời dẫn sang ý, kể cả từ đệm đứng trước nó ("và cái | ưu điểm thứ hai")."""
++    n = len(bare)
++    starts = [False] * n
++    i = 0
++    while i < n:
++        size = shift_at(bare, i)
++        if size == 0:
++            i += 1
++            continue
++        j = i
++        while j > 0 and i - j < 3 and bare[j - 1] in SOFT_LEAD:
++            j -= 1
++        starts[j] = True
++        i += size
++    return starts
++
++
++# ------------------------------------------------------ cắt câu nói dài
++CLAUSE_WORDS = 28        # câu ngắn hơn thì để nguyên
++CLAUSE_REACH = 42        # một mệnh đề dài nhất chừng này từ (chỉ khi không có chỗ nào cắt được)
++_CLAUSE = ((DATA["clause_end"], DATA["clause_start"], DATA["clause_start2"]), (DATA["clause_end_en"], DATA["clause_start_en"], {}))
++
++
++def _due_inside(bare: list[str]) -> list[bool]:
++    """Chỗ cắt nằm giữa một cụm thời hạn ("thứ năm | tuần sau", "cuối | tuần này"): cắt ở đó là mất hạn chót."""
++    n = len(bare)
++    inside = [False] * n
+     offsets = []
+     pos = 0
+-    for word in bare[lo:hi]:
++    for word in bare:
+         offsets.append(pos)
+         pos += len(word) + 1
+-    text = " ".join(bare[lo:hi])
+-    boundary = offsets[end - lo]
++    text = " ".join(bare)
++    k = 0
+     for match in DUE_RE.finditer(text):
+         start, stop = match.start(), match.end()
+-        if start >= boundary:
+-            break
+-        if stop <= boundary:
+-            continue
+         if (start > 0 and is_word_char(text[start - 1])) or (stop < len(text) and is_word_char(text[stop])):
+             continue
+-        last = max(k for k in range(len(offsets)) if offsets[k] < stop)
+-        return lo + last - end + 1
+-    return 0
++        while k < n and offsets[k] <= start:
++            k += 1
++        while k < n and offsets[k] < stop:
++            inside[k] = True
++            k += 1
++    return inside
++
++
++def _same_number(bare: list[str], i: int) -> bool:
++    """Hai từ hai bên vị trí i thuộc cùng một con số: "hai | không hai hai", "bốn | mươi", "sáu | phẩy ba phần trăm"."""
++    a, b = bare[i - 1], bare[i]
++    if a not in _ONES and a not in _SCALES and a not in _POINTS:
++        return False
++    if b in _SCALES or b in _POINTS:
++        return True
++    if b == "phần" and i + 1 < len(bare) and bare[i + 1] == "trăm":
++        return True
++    # "một không gian", "năm nay" không phải là số: cần một chữ số nữa ở sau, hoặc hàng ở ngay trước
++    if b not in _ONES:
++        return False
++    return a in _SCALES or a in _POINTS or (i + 1 < len(bare) and (bare[i + 1] in _ONES or bare[i + 1] in _SCALES or bare[i + 1] in _POINTS))
+ 
+ 
+-def split_long(sentence: str, max_tokens: int = 28) -> list[str]:
+-    """Tách một 'câu' quá dài (thường do transcript không có dấu câu) thành các mệnh đề ngắn hơn."""
+-    words = ws_words(sentence)
+-    if len(words) <= max_tokens:
++def _clause_scores(words: list[str], bare: list[str], bonds: set[str] | None = None) -> list[int]:
++    """Điểm đặt chỗ ngắt trước từng từ: từ trước hay kết thúc mệnh đề ("ạ", "rồi"; không phải "của", "những"), từ sau hay mở
++    đầu mệnh đề ("nhưng", "nếu"; không phải "này", "nhau"). Bảng điểm học từ văn bản có dấu câu."""
++    n = len(words)
++    ends, starts, pairs = _CLAUSE[0 if detect_language(" ".join(words)) == "vi" else 1]
++    shifts = _shift_starts(bare)
++    inside = _due_inside(bare)
++    scores = [0] * n
++    for i in range(1, n):
++        begin = starts.get(bare[i], 0)
++        if i + 1 < n:
++            pair = pairs.get(bare[i] + " " + bare[i + 1])
++            if pair is not None and pair > begin:
++                begin = pair
++        value = ends.get(bare[i - 1], 0) + begin
++        if words[i - 1][-1:] in (",", ";", ":"):
++            value += 40
++        if shifts[i]:
++            value += 50
++        joined = bare[i - 1] + " " + bare[i]
++        if joined in PAIRS or (bonds and joined in bonds) or _same_number(bare, i):
++            value -= 60
++        if inside[i]:
++            value -= 300
++        scores[i] = value
++    return scores
++
++
++def clause_scores(words: list[str]) -> list[int]:
++    return _clause_scores(words, [strip_punct(w).lower() for w in words])
++
++
++def edge_scores(bare: list[str]) -> int:
++    """Câu có trọn vẹn không: từ đầu có hay mở mệnh đề, từ cuối có hay kết mệnh đề (âm nhiều là câu bị cắt cụt)."""
++    n = len(bare)
++    if n == 0:
++        return 0
++    ends, starts, pairs = _CLAUSE[0 if detect_language(" ".join(bare)) == "vi" else 1]
++    begin = starts.get(bare[0], 0)
++    if n > 1:
++        pair = pairs.get(bare[0] + " " + bare[1])
++        if pair is not None and pair > begin:
++            begin = pair
++    return begin + ends.get(bare[n - 1], 0)
++
++
++def _clause_cost(size: int) -> int:
++    if size < 4:
++        return 60
++    if size < 7:
++        return 25
++    if size <= 24:
++        return 0
++    if size <= CLAUSE_WORDS:
++        return 3 * (size - 24)
++    return 12 + 15 * (size - CLAUSE_WORDS)
++
++
++CUE_LEFT = 6             # lời dẫn sang ý nằm giữa câu: phần trước nó phải đủ chừng này từ mới tách riêng
++
++
++def _split_at_cue(sentence: str, words: list[str], bare: list[str]) -> list[str]:
++    """Lời nói không dấu câu hay dính hai ý vào một câu: "...vừa sức với các bạn thôi | rồi bây giờ chúng mình sẽ sang phần hai".
++    Câu có dấu phẩy, hai chấm là câu viết đã có người ngắt sẵn: để nguyên."""
++    n = len(words)
++    if n < CUE_LEFT + 4:
+         return [sentence]
+-    bare = [strip_punct(w).lower() for w in words]
+-    total = len(words)
+-    half = max_tokens // 2
+-    soft = max_tokens // 4 + 1
++    for word in words[:n - 1]:
++        if word[-1:] in (",", ";", ":"):
++            return [sentence]
++    starts = _shift_starts(bare)
+     parts: list[str] = []
+-    current: list[str] = []
+-    hold = 0   # số từ còn phải giữ để không cắt ngang cụm thời hạn (mất hạn chót của việc cần làm)
+-    for i in range(total):
+-        if current and len(current) >= soft and not hold:
+-            # ưu tiên ngắt ở dấu phẩy/chấm phẩy, rồi tới cụm mở ý mới ("ngoài ra", "tiếp theo"), sau cùng là từ nối
+-            after_comma = words[i - 1][-1:] in (",", ";")
+-            joined = (bare[i - 1] + " " + bare[i]) in COMPOUNDS
+-            if after_comma or (not joined and (match_at(bare, i, _MARKERS) > 0
+-                                               or (len(current) >= half and bare[i] in CONJUNCTIONS))):
+-                parts.append(" ".join(current))
+-                current = []
+-        current.append(words[i])
+-        if hold:
+-            hold -= 1
+-            if not hold:
+-                parts.append(" ".join(current))
+-                current = []
+-            continue
+-        if len(current) >= max_tokens:
+-            hold = due_overhang(bare, i + 1)
+-            if hold:
+-                continue
+-            # buộc phải cắt: đừng cắt ngang một từ ghép ("trực | tiếp")
+-            if i + 1 < total and len(current) > 1 and (bare[i] + " " + bare[i + 1]) in COMPOUNDS:
+-                parts.append(" ".join(current[:len(current) - 1]))
+-                current = [words[i]]
+-            else:
+-                parts.append(" ".join(current))
+-                current = []
+-    if current:
+-        parts.append(" ".join(current))
++    begin = 0
++    for i in range(CUE_LEFT, n - 3):
++        if starts[i] and i - begin >= CUE_LEFT:
++            parts.append(" ".join(words[begin:i]))
++            begin = i
++    parts.append(" ".join(words[begin:]))
+     return parts
+ 
+ 
+-def split_raw_sentences(text: str) -> list[str]:
+-    """Tách theo dấu kết câu (. ! ? …) có khoảng trắng theo sau và theo dấu xuống dòng."""
+-    out: list[str] = []
++def split_long(sentence: str, max_tokens: int = CLAUSE_WORDS, bonds: set[str] | None = None) -> list[str]:
++    """Tách một 'câu' quá dài (thường do lời nói không có dấu câu) thành các mệnh đề ngắn hơn, chọn các chỗ ngắt cùng lúc
++    cho cả câu (quy hoạch động) để không mệnh đề nào bị cắt cụt ở "là", "của", "những"."""
++    words = ws_words(sentence)
++    n = len(words)
++    bare = [strip_punct(w).lower() for w in words]
++    if n <= max_tokens:
++        return _split_at_cue(sentence, words, bare)
++    scores = _clause_scores(words, bare, bonds)
++    costs = [_clause_cost(size) for size in range(CLAUSE_REACH + 1)]
++    best = [0] * (n + 1)
++    back = [0] * (n + 1)
++    for end in range(1, n + 1):
++        found = False
++        for size in range(1, min(end, CLAUSE_REACH) + 1):
++            i = end - size
++            value = best[i] + costs[size] + ((20 - scores[i]) if i > 0 else 0)
++            if not found or value < best[end]:
++                best[end] = value
++                back[end] = i
++                found = True
++    cuts = []
++    j = n
++    while j > 0:
++        cuts.append(j)
++        j = back[j]
++    cuts.reverse()
++    parts = []
++    start = 0
++    for end in cuts:
++        parts.append(" ".join(words[start:end]))
++        start = end
++    return parts
++
++
++# ------------------------------------------------- nối các câu vừa nhận dạng thành bản ghi, giữ lại chỗ nghỉ lâu
++PAUSE_LONG = (200, 0.5, 8)       # nghỉ rất lâu: gấp 2 lần nhịp thường của người nói, ít nhất nửa giây, chỉ 8% số chỗ nghỉ dài nhất
++PAUSE_MID = (140, 0.3, 25)       # nghỉ lâu hơn thường
++PAUSE_USUAL = 0.35               # nhịp nghỉ giữa hai câu khi chưa đủ số liệu
++_BACKCHANNEL = set(DATA["backchannel"])
++
++
++def _pause_limit(ordered: list[float], usual: float, rule: tuple[int, float, int]) -> float:
++    percent, floor, share = rule
++    limit = max(floor, usual * percent / 100)
++    if len(ordered) >= 12:
++        limit = max(limit, ordered[len(ordered) - 1 - len(ordered) * share // 100])
++    return limit
++
++
++def join_utterances(items: list[tuple[str, float]]) -> str:
++    """items: (câu, số giây im lặng ngay trước câu đó; 0 nếu không biết). Trả về bản ghi: nghỉ lâu hơn thường thì xuống dòng, nghỉ
++    rất lâu thì cách một dòng trống. Mốc so là nhịp nghỉ của chính người nói trong bản ghi này. Mẩu một, hai từ bị rời ra vì
++    người nói kéo dài giọng ("Đầu." "Tiên." "Thì chúng ta...") được nối vào câu sau."""
++    glued: list[tuple[str, float]] = []
++    carry = ""
++    carry_gap = 0.0
++    for text, gap in items:
++        text = normalize_ws(text)
++        if not text:
++            continue
++        if carry:
++            text = carry + " " + text[:1].lower() + text[1:]
++            gap = max(gap, carry_gap)
++            carry = ""
++        words = text.split(" ")
++        bare = " ".join([strip_punct(w).lower() for w in words])
++        if len(words) <= 2 and bare not in _BACKCHANNEL:
++            carry = text.rstrip(".")
++            carry_gap = gap
++            continue
++        glued.append((text, gap))
++    if carry:
++        glued.append((carry + ".", carry_gap))
++    known = sorted([gap for _, gap in glued[1:] if gap > 0])
++    usual = known[len(known) // 2] if len(known) >= 8 else PAUSE_USUAL
++    usual = max(usual, 0.1)
++    very_long = _pause_limit(known, usual, PAUSE_LONG)
++    longer = _pause_limit(known, usual, PAUSE_MID)
++    out = ""
++    for k in range(len(glued)):
++        text, gap = glued[k]
++        if k > 0:
++            out += "\n\n" if gap >= very_long else ("\n" if gap >= longer else " ")
++        out += text
++    return out
++
++
++def split_with_gaps(text: str) -> list[tuple[str, int]]:
++    """Tách theo dấu kết câu (. ! ? …) có khoảng trắng theo sau và theo dấu xuống dòng. Kèm mỗi câu là chỗ ngăn trước nó:
++    0 cùng dòng, 1 xuống dòng, 2 có dòng trống (người nói nghỉ lâu, hoặc người viết sang đoạn mới)."""
++    out: list[tuple[str, int]] = []
+     n = len(text)
+     start = 0
+     i = 0
++    lines = 0
+     while i < n:
+         ch = text[i]
+         cut = -1
+@@ -337,17 +678,24 @@ def split_raw_sentences(text: str) -> list[str]:
+             continue
+         piece = normalize_edges(text[start:cut])
+         if piece:
+-            out.append(piece)
++            out.append((piece, min(2, lines) if out else 0))
++            lines = 0
+         i = cut
+         while i < n and _WS_ONE_RE.match(text[i]):
++            if text[i] == "\n":
++                lines += 1
+             i += 1
+         start = i
+     piece = normalize_edges(text[start:])
+     if piece:
+-        out.append(piece)
++        out.append((piece, min(2, lines) if out else 0))
+     return out
+ 
+ 
++def split_raw_sentences(text: str) -> list[str]:
++    return [piece for piece, _ in split_with_gaps(text)]
++
++
+ def normalize_edges(text: str) -> str:
+     """Bỏ khoảng trắng hai đầu (không đụng tới bên trong, để câu vẫn là một đoạn nguyên văn của transcript)."""
+     start, end = 0, len(text)
+@@ -358,26 +706,151 @@ def normalize_edges(text: str) -> str:
+     return text[start:end]
+ 
+ 
+-def split_sentences(text: str, max_tokens: int = 28) -> list[str]:
+-    text = text or ""
+-    sentences: list[str] = []
+-    for raw in split_raw_sentences(text):
+-        for part in split_long(raw, max_tokens=max_tokens):
++_TAIL_CUES = _phrases("topic_tail_cues")
++_TAIL_FILL = _phrases("topic_tail_fill")
++TAIL_REACH = 8
++
++
++def _cue_tail(bare: list[str]) -> int:
++    """Vị trí bắt đầu của lời dẫn bị rớt lại ở cuối câu ("... này | tiếp theo là"); không có thì trả về độ dài câu."""
++    n = len(bare)
++    for i in range(max(0, n - TAIL_REACH), n):
++        size = match_at(bare, i, _TAIL_CUES)
++        if size == 0 or (i > 0 and (bare[i - 1] + " " + bare[i]) in COMPOUNDS):
++            continue
++        pos = i + size
++        while pos < n:
++            step = match_at(bare, pos, _TAIL_CUES)
++            if step == 0:
++                step = match_at(bare, pos, _TAIL_FILL)
++            if step == 0:
++                break
++            pos += step
++        # "ngày thứ hai", "bài tiếp theo": không có "là, về, thì" theo sau thì đó là phần của câu trước
++        if pos == n and i + size < n:
++            return i
++    return n
++
++
++def _lower_first(text: str) -> str:
++    """Hạ chữ hoa đầu câu khi nối vào sau lời dẫn, trừ tên riêng nhiều chữ hoa ("Hà Nội", "FPT")."""
++    words = text.split(" ")
++    first = words[0]
++    if len(first) > 1 and first[1:] != first[1:].lower():
++        return text
++    if len(words) > 1 and words[1][:1] != words[1][:1].lower():
++        return text
++    return text[:1].lower() + text[1:]
++
++
++MEND_SCORE = -35         # điểm đặt chỗ ngắt thấp hơn mức này thì dấu chấm ở đó gần như chắc chắn là nhầm
++
++
++def _bonds(low: list[list[str]]) -> set[str]:
++    """Cặp âm tiết hầu như luôn đi liền nhau trong chính bài này ("nước hoa", "xuân quỳnh"): coi như một từ, không cắt ở giữa."""
++    single: dict[str, int] = {}
++    pairs: dict[str, int] = {}
++    for words in low:
++        for i in range(len(words)):
++            single[words[i]] = single.get(words[i], 0) + 1
++            if i > 0 and words[i - 1] not in STOPWORDS and words[i] not in STOPWORDS:
++                pair = words[i - 1] + " " + words[i]
++                pairs[pair] = pairs.get(pair, 0) + 1
++    out: set[str] = set()
++    for pair, count in pairs.items():
++        a, b = pair.split(" ")
++        if count >= 2 and a and b and count * 5 >= min(single[a], single[b]):
++            out.add(pair)
++    return out
++
++
++def _mend(raws: list[tuple[str, int]], low: list[list[str]], bonds: set[str]) -> list[tuple[str, int]]:
++    """Máy nhận dạng chấm câu theo chỗ người nói ngừng, nên có khi chấm vào giữa một từ vì họ ngập ngừng: "về cái thiết. Kế của
++    đa số", "một cái công. Ty ở bên ngoài". Nối lại, và bỏ luôn quãng dừng ở đó: dừng giữa chừng một từ không phải là sang ý.
++    Chỉ làm với lời nói chưa có dấu phẩy; văn bản người gõ giữ nguyên."""
++    total = 0
++    commas = 0
++    for raw, _ in raws:
++        for word in ws_words(raw):
++            total += 1
++            if word[-1:] == ",":
++                commas += 1
++    if commas * 200 >= total:
++        return raws
++    out: list[tuple[str, int]] = []
++    for k in range(len(raws)):
++        raw, gap = raws[k]
++        if k == 0 or not low[k - 1] or not low[k] or raws[k - 1][0][-1:] != ".":
++            out.append((raw, gap))
++            continue
++        left, right = low[k - 1], low[k]
++        a, b = left[len(left) - 1], right[0]
++        joined = a + " " + b
++        broken = False
++        if a not in HONORIFICS and b not in HONORIFICS:
++            taken = (len(left) > 1 and (left[len(left) - 2] + " " + a) in PAIRS) or \
++                    (len(right) > 1 and (b + " " + right[1]) in PAIRS)
++            broken = (not taken and (joined in PAIRS or joined in bonds)) or _same_number(left[len(left) - 1:] + right[:2], 1)
++        if not broken and not shift_at(right, 0):
++            around = left[max(0, len(left) - 3):] + right[:3]
++            broken = _clause_scores(around, around)[min(3, len(left))] <= MEND_SCORE
++        if broken:
++            before, before_gap = out[len(out) - 1]
++            out[len(out) - 1] = (before[:len(before) - 1] + " " + _lower_first(raw), before_gap)
++        else:
++            out.append((raw, gap))
++    return out
++
++
++def split_sentences_with_gaps(text: str, max_tokens: int = 28) -> list[tuple[str, int]]:
++    pieces: list[tuple[str, int]] = []
++    carry = ""
++    carry_gap = 0
++    raws = split_with_gaps(text or "")
++    low = [[strip_punct(w).lower() for w in ws_words(raw)] for raw, _ in raws]
++    bonds = _bonds(low)
++    raws = _mend(raws, low, bonds)
++    for k in range(len(raws)):
++        raw, gap = raws[k]
++        if carry:
++            raw = carry + " " + _lower_first(raw)
++            gap = max(gap, carry_gap)
++            carry = ""
++        if k + 1 < len(raws):
++            words = ws_words(raw)
++            at = _cue_tail([strip_punct(w).lower() for w in words])
++            if at < len(words):
++                carry = " ".join(words[at:]).rstrip(".")
++                carry_gap = 0
++                if at == 0:
++                    carry_gap = gap
++                    continue
++                raw = " ".join(words[:at]) + "."
++        pieces.append((raw, gap))
++    sentences: list[tuple[str, int]] = []
++    for raw, gap in pieces:
++        for part in split_long(raw, max_tokens, bonds):
+             if part:
+-                sentences.append(part)
++                sentences.append((part, gap))
++                gap = 0
+     return sentences
+ 
+ 
++def split_sentences(text: str, max_tokens: int = 28) -> list[str]:
++    return [sentence for sentence, _ in split_sentences_with_gaps(text, max_tokens)]
++
++
+ # -------------------------------------------------------------- câu đã phân tích
+ class Sentence:
+     """Một câu kèm các dạng tách từ dùng lại nhiều lần."""
+ 
+     __slots__ = ("idx", "text", "cased", "tokens", "words", "flags", "content", "cset", "ntok", "score",
+-                 "question", "greeting", "decision", "action", "owner", "due", "has_number", "repeat")
++                 "question", "greeting", "decision", "action", "owner", "due", "has_number", "repeat", "gap")
+ 
+-    def __init__(self, idx: int, text: str):
++    def __init__(self, idx: int, text: str, gap: int = 0):
+         self.idx = idx
+         self.text = text
++        self.gap = gap              # chỗ ngăn trước câu: 0 cùng dòng, 1 xuống dòng, 2 có dòng trống
+         self.cased = tokenize_cased(text)
+         self.tokens = [t.lower() for t in self.cased]
+         self.words, self.flags = segment(self.tokens)
+@@ -396,7 +869,7 @@ class Sentence:
+ 
+ 
+ def analyze_sentences(text: str) -> list[Sentence]:
+-    sentences = [Sentence(i, s) for i, s in enumerate(split_sentences(nfc(text)))]
++    sentences = [Sentence(i, s, gap) for i, (s, gap) in enumerate(split_sentences_with_gaps(nfc(text)))]
+     # câu lặp lại nguyên văn (người nói nhắc lại, transcript bị dán hai lần): chỉ tính lần đầu
+     seen: set[str] = set()
+     for sentence in sentences:
+diff --git a/tests/test_api.py b/tests/test_api.py
+index 6c141b6..a9053fc 100644
+--- a/tests/test_api.py
++++ b/tests/test_api.py
+@@ -249,7 +249,7 @@ def test_summary_size_follows_what_the_user_keeps(client):
+ 
+     first = analyze("Họp dự án 1")
+     assert first["status"] == "done" and len(first["analysis"]["summary"]) == 7
+-    assert len(first["analysis"]["mindmap"]["children"]) == 8
++    assert len(first["analysis"]["mindmap"]["children"]) == 7
+     kept = first["analysis"]["summary"][:3]
+     tree = dict(first["analysis"]["mindmap"], children=first["analysis"]["mindmap"]["children"][:4])
+     client.put(f"/api/meetings/{first['id']}/analysis", json={"summary": kept, "mindmap": tree})
+diff --git a/tests/test_engine.py b/tests/test_engine.py
+index fbf604c..ff97a1f 100644
+--- a/tests/test_engine.py
++++ b/tests/test_engine.py
+@@ -51,7 +51,8 @@ def test_mindmap_has_topic_branches_then_decisions_and_actions():
+     assert mindmap["title"] == "Tình hình doanh thu quý ba và kế hoạch quý bốn"    # lấy từ câu mở đầu
+     branches = [child["title"] for child in mindmap["children"]]
+     assert branches[-2:] == ["Quyết định", "Việc cần làm"]
+-    assert {"Doanh thu", "Quảng cáo", "Tồn kho"} <= set(branches[:-2])
++    # tên nhánh theo lời người nói: "về chi phí thì...", "về kế hoạch quý bốn thì...", "còn một vấn đề nữa là tồn kho..."
++    assert branches[:-2] == ["Doanh thu", "Chi phí", "Kế hoạch quý bốn", "Tồn kho"]
+     assert 4 <= len(branches) <= MAX_CHILDREN
+     assert _branch(mindmap, "Quyết định") == ["Chuyển 20% ngân sách quảng cáo sang tiktok từ tháng 11",
+                                                "Chạy chương trình khuyến mãi xả tồn kho trong tháng 10"]
+@@ -61,8 +62,6 @@ def test_mindmap_has_topic_branches_then_decisions_and_actions():
+     assert len(titles) == len(set(titles))
+     assert all(child["children"] for child in mindmap["children"])
+     assert count_nodes(mindmap) >= 15
+-    # nhánh chủ đề xếp theo thứ tự được nhắc tới trong buổi họp
+-    assert branches.index("Doanh thu") < branches.index("Quảng cáo") < branches.index("Tồn kho")
+ 
+ 
+ def test_lecture_has_no_fake_decisions_and_keeps_the_subject():
