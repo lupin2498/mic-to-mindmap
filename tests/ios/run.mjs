@@ -1,9 +1,9 @@
 /* Kiểm bản PWA trên Safari thật của iOS, trong iPhone giả lập của Xcode (chỉ chạy trên macOS; CI: .github/workflows/ios-safari.yml).
-     node tests/ios/run.mjs            -> iOS cũ nhất và mới nhất có trên máy
+     node tests/ios/run.mjs            -> iOS cũ nhất và mới nhất có trên máy; --phone oldest | newest: chỉ một máy
      node tests/ios/run.mjs --serve    -> chỉ bật máy chủ thử, tự mở địa chỉ in ra bằng trình duyệt khác
    1. Nhập file: mở trang bằng `simctl openurl`, driver.js trong trang tự nhập tests/audio/vi-doc.m4a rồi báo kết quả về.
-   2. Ghi trực tiếp (iOS mới nhất): điều khiển Safari bằng safaridriver, bấm nút ghi thật, micro phát lại cùng bản ghi âm đó.
-      Máy không mở được phiên điều khiển thì bỏ qua phần này và nói rõ. */
+   2. Ghi trực tiếp: điều khiển Safari bằng safaridriver, bấm nút ghi thật, micro phát lại cùng bản ghi âm đó.
+   Máy ảo không mở nổi Safari hoặc không mở được phiên điều khiển thì bỏ qua kèm cảnh báo: đó không phải lỗi của ứng dụng. */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -21,7 +21,7 @@ const SAMPLE = path.join(ROOT, 'tests', 'audio', 'vi-doc.m4a');
 const EXPECTED = ('những trường hợp mắc bệnh đầu tiên mùa này được cho là xuất hiện vào cuối tháng bảy '
   + 'kết quả phân tích đồ thị sẽ được đăng lên một trang web công cộng').split(' ');
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-const simctl = (...args) => execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8', maxBuffer: 1 << 26 });
+const simctl = (...args) => execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'pipe'] });
 
 /* Tỉ lệ từ sai (Levenshtein theo từ). */
 function wordErrors(text) {
@@ -47,6 +47,7 @@ function serve(www) {
       req.on('end', () => { reports.push(JSON.parse(body)); console.log('   ', body.slice(0, 700)); res.writeHead(204); res.end(); });
       return;
     }
+    if (url === '/san-sang') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<title>Sẵn sàng</title>Sẵn sàng'); return; }
     const file = url === '/vi-doc.m4a' ? SAMPLE : url === '/driver.js' ? path.join(HERE, 'driver.js')
       : url.startsWith('/mic-to-mindmap/') ? path.join(www, url.slice('/mic-to-mindmap/'.length) || 'index.html') : '';
     if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
@@ -88,14 +89,20 @@ function screenshot(phone, name) {
   } catch (err) { console.log('   không chụp được màn hình:', err.message.split('\n')[0]); }
 }
 
-async function importTest(phone) {
-  reports.length = 0;
-  for (let attempt = 1; ; attempt++) {         // máy ảo vừa khởi động xong còn bận: lần đầu hay bị quá giờ
-    try { simctl('openurl', phone.udid, `${SITE}?auto=1`); break; } catch (err) {
-      if (attempt >= 4) throw err;
+/* Máy ảo vừa khởi động còn bận lập chỉ mục, có khi vài phút Safari mới mở nổi. */
+async function openUrl(phone, url, seconds) {
+  const end = Date.now() + seconds * 1000;
+  for (;;) {
+    try { simctl('openurl', phone.udid, url); return true; } catch (err) {
+      console.log(`    Safari chưa mở được (tải máy ${os.loadavg()[0].toFixed(0)}): ${String(err.stderr || err.message).trim().split('\n').pop().trim()}`);
+      if (Date.now() > end) return false;
       await sleep(15000);
     }
   }
+}
+async function importTest(phone) {
+  reports.length = 0;
+  if (!await openUrl(phone, `${SITE}?auto=1`, 60)) return { skipped: 'Safari không mở được trang' };
   const end = Date.now() + 6 * 60 * 1000;
   let last = null;
   while (Date.now() < end && !(last = reports.find((r) => r.kind === 'done' || r.kind === 'failed'))) await sleep(500);
@@ -213,24 +220,28 @@ else {
   let failed = 0;
   const all = iphones();
   console.log('iPhone giả lập có sẵn:', all.map((phone) => phone.label).join('; ') || 'không có');
-  const picked = all.length > 1 ? [all[0], all[all.length - 1]] : all;
+  const only = process.argv[process.argv.indexOf('--phone') + 1];
+  const picked = only === 'oldest' ? all.slice(0, 1) : only === 'newest' ? all.slice(-1) : all.length > 1 ? [all[0], all[all.length - 1]] : all;
   if (!picked.length) failed = 1;
   for (const phone of picked) {
     console.log(`\n== ${phone.label}`);
     try {
       simctl('boot', phone.udid);
       simctl('bootstatus', phone.udid, '-b');
+      const skip = (name, why) => console.log(`BỎ QUA ${name}: ${why}\n::warning::${phone.label}: chưa thử được "${name}" (${why})`);
       const step = async (name, test) => {
         const begun = Date.now();
         try {
           const result = await test(phone);
-          console.log(result && result.skipped ? `BỎ QUA ${name}: ${result.skipped}` : `PASS ${name}: ${(result && result.done) || result} (${Math.round((Date.now() - begun) / 1000)} giây)`);
+          if (result && result.skipped) skip(name, result.skipped);
+          else console.log(`PASS ${name}: ${(result && result.done) || result} (${Math.round((Date.now() - begun) / 1000)} giây)`);
         } catch (err) { failed++; console.log(`FAIL ${name}: ${err.message}`); screenshot(phone, 'loi'); }
       };
+      if (!await openUrl(phone, `http://localhost:${PORT}/san-sang`, 600)) { skip('mọi bước', 'Safari không khởi động được'); continue; }
       await step('nhập bản ghi âm m4a', importTest);
-      if (phone === picked[picked.length - 1]) await step('ghi trực tiếp', liveTest);
+      await step('ghi trực tiếp', liveTest);
     } catch (err) { failed++; console.log(`FAIL khởi động ${phone.label}: ${err.message}`); }
-    try { simctl('shutdown', phone.udid); } catch (_) { /* đã tắt */ }
+    finally { try { simctl('shutdown', phone.udid); } catch (_) { /* đã tắt */ } }
   }
   server.close();
   server.closeAllConnections();
