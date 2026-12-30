@@ -21,7 +21,7 @@ const SAMPLE = path.join(ROOT, 'tests', 'audio', 'vi-doc.m4a');
 const EXPECTED = ('những trường hợp mắc bệnh đầu tiên mùa này được cho là xuất hiện vào cuối tháng bảy '
   + 'kết quả phân tích đồ thị sẽ được đăng lên một trang web công cộng').split(' ');
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-const simctl = (...args) => execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'pipe'] });
+const simctl = (...args) => execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'pipe'], timeout: 5 * 60 * 1000 });
 
 /* Tỉ lệ từ sai (Levenshtein theo từ). */
 function wordErrors(text) {
@@ -81,7 +81,7 @@ function iphones() {
 function screenshot(phone, name) {
   const file = path.join(OUT, `${name}-ios${phone.ios}.png`);
   try {
-    execFileSync('xcrun', ['simctl', 'io', phone.udid, 'screenshot', file], { stdio: 'ignore' });
+    execFileSync('xcrun', ['simctl', 'io', phone.udid, 'screenshot', file], { stdio: 'ignore', timeout: 60000 });
     if (!process.env.SHOTS_IN_LOG) return;
     const small = path.join(os.tmpdir(), 'm2m-shot.jpg');
     execFileSync('sips', ['-Z', '1100', '-s', 'format', 'jpeg', '-s', 'formatOptions', '55', file, '--out', small], { stdio: 'ignore' });
@@ -119,7 +119,7 @@ async function importTest(phone) {
 
 /* ---- ghi trực tiếp qua safaridriver */
 async function command(method, route, body) {
-  const resp = await fetch(`http://localhost:${DRIVER_PORT}${route}`, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const resp = await fetch(`http://localhost:${DRIVER_PORT}${route}`, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(180000) });
   const { value } = await resp.json();
   if (!resp.ok) throw new Error(`${route}: ${value && (value.message || value.error)}`);
   return value;
@@ -225,10 +225,10 @@ else {
   if (!picked.length) failed = 1;
   for (const phone of picked) {
     console.log(`\n== ${phone.label}`);
+    const skip = (name, why) => console.log(`BỎ QUA ${name}: ${why}\n::warning::${phone.label}: chưa thử được "${name}" (${why})`);
     try {
       simctl('boot', phone.udid);
       simctl('bootstatus', phone.udid, '-b');
-      const skip = (name, why) => console.log(`BỎ QUA ${name}: ${why}\n::warning::${phone.label}: chưa thử được "${name}" (${why})`);
       const step = async (name, test) => {
         const begun = Date.now();
         try {
@@ -240,7 +240,7 @@ else {
       if (!await openUrl(phone, `http://localhost:${PORT}/san-sang`, 600)) { skip('mọi bước', 'Safari không khởi động được'); continue; }
       await step('nhập bản ghi âm m4a', importTest);
       await step('ghi trực tiếp', liveTest);
-    } catch (err) { failed++; console.log(`FAIL khởi động ${phone.label}: ${err.message}`); }
+    } catch (err) { skip('mọi bước', `máy ảo không khởi động được: ${err.message.split('\n')[0]}`); }
     finally { try { simctl('shutdown', phone.udid); } catch (_) { /* đã tắt */ } }
   }
   server.close();

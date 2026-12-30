@@ -21,9 +21,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "iOS cũ nhất có sẵn", runner: macos-15, phone: oldest }
-          - { name: "iOS mới nhất có sẵn", runner: macos-26, phone: newest }
-    runs-on: ${{ matrix.runner }}
+          - { name: "iOS cũ nhất có sẵn", phone: oldest }
+          - { name: "iOS mới nhất có sẵn", phone: newest }
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +34,6 @@ jobs:
       - name: Chạy trên iPhone giả lập
         env:
           OUT: ${{ runner.temp }}/ios-safari
-          SHOTS_IN_LOG: "1"
         run: node tests/ios/run.mjs --phone ${{ matrix.phone }}
       - uses: actions/upload-artifact@v4
         if: always()
