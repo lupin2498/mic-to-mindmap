@@ -76,8 +76,16 @@ function iphones() {
     return version && phone ? [{ ios: Number(version[1]) + Number(version[2]) / 100, label: `iOS ${version[1]}.${version[2]}, ${phone.name}`, udid: phone.udid }] : [];
   }).sort((a, b) => a.ios - b.ios);
 }
+/* SHOTS_IN_LOG=1: in thêm ảnh nhỏ (JPEG, base64) vào log, cho nơi chỉ đọc được log chứ không tải được artifact. */
 function screenshot(phone, name) {
-  try { simctl('io', phone.udid, 'screenshot', path.join(OUT, `${name}-ios${phone.ios}.png`)); } catch (err) { console.log('   không chụp được màn hình:', err.message.split('\n')[0]); }
+  const file = path.join(OUT, `${name}-ios${phone.ios}.png`);
+  try {
+    execFileSync('xcrun', ['simctl', 'io', phone.udid, 'screenshot', file], { stdio: 'ignore' });
+    if (!process.env.SHOTS_IN_LOG) return;
+    const small = path.join(os.tmpdir(), 'm2m-shot.jpg');
+    execFileSync('sips', ['-Z', '1100', '-s', 'format', 'jpeg', '-s', 'formatOptions', '55', file, '--out', small], { stdio: 'ignore' });
+    console.log(`::group::Ảnh ${path.basename(file)}\n${fs.readFileSync(small).toString('base64').replace(/.{4000}/g, '$&\n')}\n::endgroup::`);
+  } catch (err) { console.log('   không chụp được màn hình:', err.message.split('\n')[0]); }
 }
 
 async function importTest(phone) {
@@ -92,6 +100,7 @@ async function importTest(phone) {
   const errors = wordErrors(last.text);
   if (errors > 0.1) throw new Error(`sai ${Math.round(errors * 100)}% số từ: "${last.text}"`);
   if (!(last.nodes >= 3)) throw new Error('không có sơ đồ tư duy');
+  if (!last.audio) throw new Error('không lưu bản ghi âm để nghe lại');
   if (last.errors.length) throw new Error(`lỗi trong trang: ${last.errors.join(' | ')}`);
   return `sai ${Math.round(errors * 100)}% số từ, ${last.seconds.toFixed(1)} giây cả tải`;
 }
@@ -107,9 +116,15 @@ async function liveTest(phone) {
   const child = spawn('safaridriver', ['-p', String(DRIVER_PORT)], { stdio: 'inherit' });
   let session = '';
   try {
-    await sleep(1500);
     let created;
     try {
+      const end = Date.now() + 30000;
+      for (;;) {                               // safaridriver bật chậm trên máy CI
+        try { await command('GET', '/status'); break; } catch (err) {
+          if (Date.now() > end) throw new Error(`safaridriver không trả lời: ${(err.cause && err.cause.code) || err.message}`);
+          await sleep(500);
+        }
+      }
       created = await command('POST', '/session', { capabilities: { alwaysMatch: { browserName: 'safari', platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceUDID': phone.udid } } });
     } catch (err) { return { skipped: err.message }; }
     session = `/session/${created.sessionId}`;

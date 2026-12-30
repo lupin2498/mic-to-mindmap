@@ -28,6 +28,7 @@ jobs:
       - name: Chạy trên iOS cũ nhất và mới nhất có sẵn
         env:
           OUT: ${{ runner.temp }}/ios-safari
+          SHOTS_IN_LOG: "1"
         run: node tests/ios/run.mjs
       - uses: actions/upload-artifact@v4
         if: always()

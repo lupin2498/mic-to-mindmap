@@ -37,8 +37,10 @@
       const begun = performance.now();
       $('#audio-file').dispatchEvent(new Event('change', { bubbles: true }));
       await until(() => $('#tab-result').classList.contains('active') && $('#result-status').hidden && !$('#result-body').hidden, 240, 'có kết quả');
+      const seconds = (performance.now() - begun) / 1000;
+      await until(() => !$('#result-audio').hidden, 15, 'có bản ghi âm để nghe lại').catch(() => {});
       await post('done', {
-        text: $('#edit-transcript').value, title: $('#result-title').value, meta: $('#result-meta').textContent, seconds: (performance.now() - begun) / 1000,
+        text: $('#edit-transcript').value, title: $('#result-title').value, meta: $('#result-meta').textContent, seconds,
         nodes: document.querySelectorAll('#mindmap .mm-node').length, audio: !$('#result-audio').hidden, errors,
       });
     } catch (err) {
