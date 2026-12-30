@@ -2,8 +2,8 @@
      node tests/ios/run.mjs            -> iOS cũ nhất và mới nhất có trên máy
      node tests/ios/run.mjs --serve    -> chỉ bật máy chủ thử, tự mở địa chỉ in ra bằng trình duyệt khác
    1. Nhập file: mở trang bằng `simctl openurl`, driver.js trong trang tự nhập tests/audio/vi-doc.m4a rồi báo kết quả về.
-   2. Ghi trực tiếp: điều khiển Safari bằng safaridriver, bấm nút ghi thật, micro phát lại cùng bản ghi âm đó. Máy không mở
-      được phiên điều khiển thì bỏ qua phần này và nói rõ. */
+   2. Ghi trực tiếp (iOS mới nhất): điều khiển Safari bằng safaridriver, bấm nút ghi thật, micro phát lại cùng bản ghi âm đó.
+      Máy không mở được phiên điều khiển thì bỏ qua phần này và nói rõ. */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -90,7 +90,12 @@ function screenshot(phone, name) {
 
 async function importTest(phone) {
   reports.length = 0;
-  simctl('openurl', phone.udid, `${SITE}?auto=1`);
+  for (let attempt = 1; ; attempt++) {         // máy ảo vừa khởi động xong còn bận: lần đầu hay bị quá giờ
+    try { simctl('openurl', phone.udid, `${SITE}?auto=1`); break; } catch (err) {
+      if (attempt >= 4) throw err;
+      await sleep(15000);
+    }
+  }
   const end = Date.now() + 6 * 60 * 1000;
   let last = null;
   while (Date.now() < end && !(last = reports.find((r) => r.kind === 'done' || r.kind === 'failed'))) await sleep(500);
@@ -132,39 +137,59 @@ async function liveTest(phone) {
     const until = async (script, seconds, what) => {
       const end = Date.now() + seconds * 1000;
       while (Date.now() < end) { if (await run(`return ${script}`)) return; await sleep(400); }
-      throw new Error(`hết giờ chờ: ${what}; ${await run("return [document.querySelector('#rec-state').textContent, document.querySelector('#toast').textContent, JSON.stringify(M2MAsr.status()), String(window.__micError)].join(' | ')")}`);
+      screenshot(phone, 'ghi-loi');
+      throw new Error(`hết giờ chờ: ${what}; ${await run("return [document.querySelector('#rec-state').textContent, document.querySelector('#toast').textContent, JSON.stringify(M2MAsr.status()), document.visibilityState, (window.__steps || []).join(' > ')].join(' | ')")}`);
     };
-    const tap = async (selector) => {
-      const element = Object.values(await command('POST', `${session}/element`, { using: 'css selector', value: selector }))[0];
-      await command('POST', `${session}/element/${element}/click`, {});
+    /* Chạm vào một nút cho tới khi trang nhận được: bong bóng giới thiệu của Safari mới có thể nuốt mất cú chạm đầu. */
+    const tap = async (id) => {
+      await run(`document.querySelector('#${id}').scrollIntoView({ block: 'center' })`);
+      await sleep(500);
+      const element = Object.values(await command('POST', `${session}/element`, { using: 'css selector', value: `#${id}` }))[0];
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        await command('POST', `${session}/element/${element}/click`, {}).catch((err) => console.log('    chạm lỗi:', err.message));
+        await sleep(1000);
+        if (await run(`return window.__steps.includes('click ${id}')`)) return;
+      }
+      screenshot(phone, `cham-${id}`);
+      console.log(`    chạm #${id} không tới được trang, bấm bằng JavaScript`);
+      await run(`document.querySelector('#${id}').click()`);
     };
     await command('POST', `${session}/url`, { url: SITE });
     await until("/nhận dạng trên máy/.test(document.querySelector('#badge-whisper').textContent)", 60, 'bộ nhận dạng trong trang');
-    // micro giả: phát bản ghi âm mẫu, đúng nhịp thật
-    await run(`navigator.mediaDevices.getUserMedia = async () => {
+    /* Micro: mở micro thật của trang trước (trong phiên điều khiển, Safari đưa micro mô phỏng, không hỏi quyền) để trang
+       ở đúng trạng thái "đang thu âm" như trên máy thật, rồi thay tiếng bíp của nó bằng bản ghi âm mẫu, đúng nhịp thật. */
+    await run(`window.__steps = [];
+    const note = (text) => window.__steps.push(text);
+    for (const type of ['touchstart', 'click']) document.addEventListener(type, (e) => note(type + ' ' + (e.target.id || e.target.tagName)), true);
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
       try {
+        note('xin micro ' + JSON.stringify(constraints));
+        const real = await open({ audio: true });
+        note('micro ' + real.getAudioTracks()[0].label);
         const ctx = new AudioContext();
-        const resumed = ctx.resume();
         const source = ctx.createBufferSource();
         const out = ctx.createMediaStreamDestination();
         source.connect(out);
         source.buffer = await ctx.decodeAudioData(await (await fetch('/vi-doc.m4a')).arrayBuffer());
-        await resumed;
+        note('đã giải mã, âm thanh ' + ctx.state);
+        await ctx.resume();
+        note('âm thanh ' + ctx.state);
         source.onended = () => { window.__spoken = true; };
         source.start();
+        window.__keep = [real, ctx, source];
         return out.stream;
-      } catch (err) { window.__micError = err; throw err; }
+      } catch (err) { note('lỗi ' + err); throw err; }
     };`);
-    await run("document.querySelector('#btn-record').scrollIntoView({ block: 'center' })");
-    await tap('#btn-record');
+    await tap('btn-record');
     await until('window.__spoken', 60, 'phát hết bản ghi âm mẫu');
     screenshot(phone, 'dang-ghi');
     const live = await run("return document.querySelector('#live-transcript').textContent");
-    await run("document.querySelector('#btn-stop').scrollIntoView({ block: 'center' })");
-    await tap('#btn-stop');
+    await tap('btn-stop');
     await until("document.querySelector('#tab-result').classList.contains('active') && document.querySelector('#result-status').hidden && !document.querySelector('#result-body').hidden", 120, 'có kết quả');
     screenshot(phone, 'ghi-xong');
     const [text, audio] = await run("return [document.querySelector('#edit-transcript').value, !document.querySelector('#result-audio').hidden]");
+    console.log('    các bước:', (await run('return window.__steps')).join(' > '));
     console.log('    chữ lúc đang nói:', live.replace(/\s+/g, ' ').trim());
     console.log('    văn bản:', text.replace(/\s+/g, ' ').trim(), '| có file ghi âm:', audio);
     const errors = wordErrors(text);
@@ -203,7 +228,7 @@ else {
         } catch (err) { failed++; console.log(`FAIL ${name}: ${err.message}`); screenshot(phone, 'loi'); }
       };
       await step('nhập bản ghi âm m4a', importTest);
-      await step('ghi trực tiếp', liveTest);
+      if (phone === picked[picked.length - 1]) await step('ghi trực tiếp', liveTest);
     } catch (err) { failed++; console.log(`FAIL khởi động ${phone.label}: ${err.message}`); }
     try { simctl('shutdown', phone.udid); } catch (_) { /* đã tắt */ }
   }
