@@ -12,6 +12,7 @@
   const engine = window.M2MEngine;
   const speech = window.M2MSpeech;
   const local = window.M2MLocal;
+  const asr = window.M2MAsr;                 // bộ nhận dạng chạy ngay trong trang (chỉ bản cài PWA)
 
   // ------------------------------------------------------------------ API
   const IS_MOBILE = !!window.M2M_MOBILE;     // bản đóng gói: chạy độc lập được, máy chủ AI là tùy chọn
@@ -146,7 +147,15 @@
   // ------------------------------------------- cách chuyển lời nói thành văn bản
   let captionsTouched = false;
   function sttSupport() {
-    return speech ? speech.support() : { provider: null, recordAudio: true, label: '' };
+    return speech ? speech.support(speech.langTag($('#meeting-language').value)) : { provider: null, recordAudio: true, label: '' };
+  }
+  function asrStatus() {
+    return asr ? asr.status() : { downloaded: false, bytes: 0, phase: 'idle', loaded: 0, total: 0 };
+  }
+  function megabytes(bytes) { return Math.max(1, Math.round(bytes / 1e6)); }
+  /* Bản cài trên iPhone mà bộ nhận dạng trong trang không chạy được: máy còn iOS cũ. */
+  function needsNewerIos() {
+    return IS_PWA && isAppleTouch() && !(asr && asr.supported('vi-VN'));
   }
   function whisperReady() {
     return !LOCAL && !!(state.health && state.health.whisper && state.health.whisper.available);
@@ -169,6 +178,14 @@
     if (whisperReady()) {
       text = `Âm thanh sẽ được Whisper (${state.health.whisper.model}) trên máy chủ chuyển thành văn bản sau khi bạn dừng ghi.`;
       cls = 'ok';
+    } else if (needsNewerIos()) {
+      text = 'iPhone này cần cập nhật lên iOS 16.4 trở lên để chuyển lời nói và file ghi âm thành văn bản. Hiện vẫn dán văn bản vào ô bên dưới để tóm tắt được.';
+      cls = 'warn';
+    } else if (plan.live && support.provider === 'local') {
+      const now = asrStatus();
+      text = '🎙 Lời nói được chuyển thành văn bản ngay trên máy này, âm thanh không gửi đi đâu.'
+        + (now.downloaded === false && now.bytes ? ` Lần đầu cần tải bộ nhận dạng tiếng Việt (${megabytes(now.bytes)} MB, nên dùng Wi-Fi), sau đó không cần mạng.` : '');
+      cls = 'ok';
     } else if (plan.live) {
       text = `🎙 Lời nói được chuyển thành văn bản ngay khi bạn nói, bằng nhận dạng giọng nói có sẵn của ${support.label}.`
         + (plan.audio ? '' : ' Trên điện thoại ứng dụng không lưu kèm file âm thanh.');
@@ -184,7 +201,26 @@
     line.className = `stt-line ${cls}`;
     // chế độ độc lập luôn nhận dạng trực tiếp (không còn cách nào khác); máy không có nhận dạng thì ô chọn vô nghĩa
     $('#live-captions-row').hidden = LOCAL || !support.provider;
+    renderAsrBox();
     renderFileNote();
+  }
+  /* Tải bộ nhận dạng trong trang: nút tải sẵn (chưa cần thì tự tải khi bấm ghi hoặc chọn file) và thanh tiến độ. */
+  function renderAsrBox() {
+    const now = asrStatus();
+    const wanted = !!asr && (sttSupport().provider === 'local' || fileInfo.provider === 'local') && !whisperReady();
+    const busy = now.phase === 'download' || now.phase === 'start';
+    const box = $('#asr-box');
+    box.hidden = !wanted || !(busy || now.phase === 'error' || (now.downloaded === false && now.bytes));
+    if (box.hidden) return;
+    const percent = now.total ? Math.round(100 * now.loaded / now.total) : 0;
+    $('#btn-asr-download').hidden = busy;
+    $('#btn-asr-download').textContent = now.phase === 'error' ? '↻ Thử lại' : `⬇ Tải bộ nhận dạng tiếng Việt (${megabytes(now.bytes)} MB)`;
+    $('#asr-track').hidden = !busy;
+    $('#asr-bar').style.width = `${now.phase === 'start' ? 100 : percent}%`;
+    $('#asr-text').textContent = now.phase === 'download' ? `Đang tải bộ nhận dạng tiếng Việt… ${percent}% (${megabytes(now.loaded)}/${megabytes(now.total)} MB)`
+      : now.phase === 'start' ? 'Đang khởi động bộ nhận dạng…'
+        : now.phase === 'error' ? speech.describe(now.error && now.error.code) : '';
+    $('#asr-text').hidden = !$('#asr-text').textContent;
   }
   /* File ghi âm có sẵn sẽ được chuyển thành văn bản bằng: 'server' (Whisper), 'native' (plugin của app), 'web'
      (trình duyệt nghe file), hoặc null (không cách nào). */
@@ -197,14 +233,26 @@
     let note = '';
     if (plan === 'server') note = 'Whisper trên máy chủ chuyển file thành văn bản, rồi tự tóm tắt và vẽ sơ đồ tư duy.';
     else if (plan === 'native') note = 'Bộ nhận dạng giọng nói của máy chuyển file thành văn bản ngay trên điện thoại, không cần máy chủ, rồi tự tóm tắt và vẽ sơ đồ tư duy.';
-    else if (plan === 'web') note = 'Trình duyệt nghe file (không phát ra loa) và chuyển thành văn bản, rồi tự tóm tắt và vẽ sơ đồ tư duy. File dài bao nhiêu thì mất chừng ấy thời gian.';
+    else if (plan === 'local') {
+      note = 'Bộ nhận dạng chạy ngay trên máy này chuyển file (m4a, mp3, wav, video…) thành văn bản, không gửi file đi đâu, rồi tự tóm tắt và vẽ sơ đồ tư duy.';
+      if (isAppleTouch()) note += ' Bản ghi trong ứng dụng Ghi âm của iPhone: mở bản ghi, bấm •••, chọn "Lưu vào Tệp", rồi chọn file đó ở đây.';
+    } else if (plan === 'web') note = 'Trình duyệt nghe file (không phát ra loa) và chuyển thành văn bản, rồi tự tóm tắt và vẽ sơ đồ tư duy. File dài bao nhiêu thì mất chừng ấy thời gian.';
     else if (!fileInfoReady) note = '';
+    else if (needsNewerIos()) note = '';     // dòng phía trên đã nói cần cập nhật iOS
     else if (LOCAL) note = 'Máy này chưa chuyển được file ghi âm thành văn bản (cần Android 13 trở lên hoặc iPhone). Hãy ghi trực tiếp bằng nút ghi âm hoặc dán văn bản.';
     else if (state.health) note = 'Trình duyệt này chưa chuyển được file ghi âm thành văn bản và máy chủ chưa cài Whisper: hãy mở bằng Chrome hoặc Edge bản mới, hoặc dùng ứng dụng trên điện thoại. File chọn ở đây chỉ lưu lại để nghe.';
     $('#file-note').textContent = note;
     $('#file-pick').hidden = LOCAL && fileInfoReady && !plan;
   }
   $('#live-captions').addEventListener('change', () => { captionsTouched = true; renderSttLine(); });
+  $('#meeting-language').addEventListener('change', () => { renderSttLine(); renderSpeechBadge(); });
+  $('#btn-asr-download').addEventListener('click', () => { asr.prepare().catch(() => { /* lỗi đã hiện ở ngay ô này */ }); });
+  if (asr) {
+    asr.onStatus(() => {
+      renderSttLine();
+      if (rec.active && !rec.paused && rec.live) $('#rec-state').textContent = recordingLabel();
+    });
+  }
   try { $('#auto-process').checked = localStorage.getItem('m2m.auto') !== '0'; } catch (_) { /* giữ mặc định */ }
   $('#auto-process').addEventListener('change', () => {
     try { localStorage.setItem('m2m.auto', $('#auto-process').checked ? '1' : '0'); } catch (_) { /* không lưu được cũng không sao */ }
@@ -216,14 +264,21 @@
     node.className = `badge ${ok ? 'ok' : 'off'}`;
     node.textContent = text;
   }
+  function renderSpeechBadge() {
+    const h = state.health;
+    const { provider } = sttSupport();
+    if (!h) setBadge('#badge-whisper', false, 'Giọng nói: ?');
+    else if (h.whisper.available) setBadge('#badge-whisper', true, `Whisper: ${h.whisper.model}`);
+    else if (needsNewerIos()) setBadge('#badge-whisper', false, 'Giọng nói: cần iOS 16.4 trở lên');
+    else if (provider === 'local') setBadge('#badge-whisper', true, 'Giọng nói: nhận dạng trên máy');
+    else if (provider) setBadge('#badge-whisper', true, 'Giọng nói: nhận dạng trực tiếp');
+    else setBadge('#badge-whisper', false, 'Giọng nói: máy không hỗ trợ');
+  }
   async function loadHealth() {
-    const support = sttSupport();
     try {
       const h = await api.get('/api/health');
       state.health = h;
-      if (h.whisper.available) setBadge('#badge-whisper', true, `Whisper: ${h.whisper.model}`);
-      else if (support.provider) setBadge('#badge-whisper', true, 'Giọng nói: nhận dạng trực tiếp');
-      else setBadge('#badge-whisper', false, 'Giọng nói: máy không hỗ trợ');
+      renderSpeechBadge();
       if (h.ollama.available && h.ollama.model_ready) setBadge('#badge-ollama', true, `LLM: ${h.ollama.model}`);
       else if (h.ollama.available) setBadge('#badge-ollama', false, `LLM: thiếu model ${h.ollama.model}`);
       else setBadge('#badge-ollama', true, 'Tóm tắt: không cần AI');
@@ -232,7 +287,7 @@
       if (IS_MOBILE) $('#server-box').classList.remove('warn');
     } catch (err) {
       state.health = null;
-      setBadge('#badge-whisper', false, 'Giọng nói: ?');
+      renderSpeechBadge();
       setBadge('#badge-ollama', false, IS_MOBILE ? 'Chưa kết nối máy chủ' : 'Không kết nối được server');
       setBadge('#badge-memory', false, 'Lưu trữ: ?');
       if (IS_MOBILE) { $('#server-box').classList.add('warn'); $('#server-box').open = true; }
@@ -318,6 +373,7 @@
     state.current = null;
     openSeq += 1; // hủy lần mở cuộc họp còn đang chờ trả lời
     if (isRecording()) stopRecording({ discard: true });
+    else if (rec.stopping) dropStopping();
     // Đang chuyển file ghi âm thành văn bản: dừng hẳn (file gốc vẫn còn trên máy, nhập lại được). Để chạy tiếp thì phần
     // văn bản đã có bị xóa ở dưới, còn phần sau vẫn chảy vào rồi tự thành một cuộc họp thiếu cả đoạn đầu.
     if (fileJob) fileJob.job.cancel();
@@ -391,7 +447,7 @@
   // ------------------------------------------------------------ recording
   const rec = { recorder: null, stream: null, chunks: [], ctx: null, analyser: null, raf: null, timer: null,
     startedAt: 0, accumulated: 0, paused: false, mime: '', starting: false, active: false, stopping: null,
-    speech: null, live: false, level: 0, levels: [] };
+    speech: null, live: false, level: 0, levels: [], dropped: false };
   function isRecording() {
     return rec.active;
   }
@@ -456,10 +512,11 @@
     if (rec.ctx) { rec.ctx.close().catch(() => {}); }
     rec.stream = null; rec.ctx = null; rec.analyser = null; rec.recorder = null; rec.chunks = [];
   }
-  /* Mở micro và bộ ghi file âm thanh. Trả về false (kèm thông báo lỗi) nếu không ghi được. */
-  async function openAudio() {
+  /* Mở micro và bộ ghi file âm thanh. Trả về câu báo lỗi nếu không ghi được, '' nếu xong. */
+  async function openAudio(provider) {
     try {
-      rec.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      // bộ nhận dạng trong trang nghe chính luồng này: để nguyên tiếng, không khử vọng, kẻo mất tiếng người ngồi xa
+      rec.stream = await navigator.mediaDevices.getUserMedia(provider === 'local' ? asr.MICROPHONE : { audio: { echoCancellation: true, noiseSuppression: true } });
     } catch (err) {
       rec.stream = null;
       return `Không truy cập được micro: ${err.message}`;
@@ -492,6 +549,7 @@
   function openSpeech() {
     const session = speech.create({
       lang: speech.langTag($('#meeting-language').value),
+      stream: rec.stream,
       onPartial: (text) => {
         if (rec.speech !== session) return;
         state.live.interim = text;
@@ -508,6 +566,12 @@
         scheduleLiveAnalysis();
       },
       onLevel: (value) => { if (rec.speech === session) rec.level = value; },
+      // bộ nhận dạng trong trang: đã bấm dừng nhưng còn phần chưa kịp nhận dạng
+      onProgress: (progress) => {
+        if (rec.speech === session && rec.stopping && !rec.dropped) {
+          $('#rec-state').textContent = `Đang nhận dạng nốt phần vừa ghi…${progress.waiting >= 1 ? ` còn ${fmtTime(progress.waiting)}` : ''}`;
+        }
+      },
       onState: (info) => {
         if (rec.speech !== session || !rec.active || rec.paused) return;
         if (info.listening) $('#rec-state').textContent = recordingLabel();
@@ -535,11 +599,21 @@
     });
   }
   function recordingLabel() {
-    return rec.live ? 'Đang ghi và chuyển thành văn bản…' : 'Đang ghi âm…';
+    if (!rec.live) return 'Đang ghi âm…';
+    if (rec.speech && rec.speech.provider === 'local') {
+      const now = asrStatus();
+      if (now.phase === 'download') return `Đang ghi. Bộ nhận dạng đang được tải (${now.total ? Math.round(100 * now.loaded / now.total) : 0}%), tải xong là hiện chữ từ đầu bản ghi.`;
+      if (now.phase !== 'ready') return 'Đang ghi. Bộ nhận dạng đang khởi động…';
+    }
+    return 'Đang ghi và chuyển thành văn bản…';
   }
   async function startRecording() {
     // Bấm lặp khi hộp thoại xin quyền chưa trả lời: không mở luồng micro thứ hai (luồng đầu sẽ không bao giờ tắt)
-    if (rec.starting || rec.active || rec.stopping) return;
+    if (rec.starting || rec.active) return;
+    if (rec.stopping) {
+      if (rec.speech && rec.speech.provider === 'local') toast('Đang nhận dạng nốt bản ghi vừa dừng. Hãy chờ xong, hoặc bấm "Cuộc họp mới" để bỏ.', true);
+      return;
+    }
     if (fileJob) { toast('Đang chuyển file ghi âm thành văn bản. Hãy chờ xong hoặc bấm Hủy rồi mới ghi.', true); return; }
     const plan = capturePlan();
     const canCapture = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
@@ -550,7 +624,7 @@
     rec.starting = true;
     try {
       if (plan.audio) {
-        const problem = await openAudio();
+        const problem = await openAudio(sttSupport().provider);
         if (problem) {
           if (!plan.live) { toast(problem, true); return; }
           plan.audio = false;
@@ -604,14 +678,18 @@
     if (!rec.active) return rec.stopping || Promise.resolve();
     const opts = options || {};
     rec.active = false;
+    rec.dropped = false;
     const duration = elapsed();
     const session = rec.speech, recorder = rec.recorder, mime = rec.mime;
     cancelAnimationFrame(rec.raf); clearInterval(rec.timer);
-    if (speech) speech.keepAwake(false);
+    // còn phần chưa nhận dạng xong thì vẫn giữ màn hình sáng: iPhone tắt màn hình là dừng luôn trang
+    if (speech && (opts.discard || !session || session.provider !== 'local')) speech.keepAwake(false);
     $('#btn-record').classList.remove('recording', 'paused');
     setRecordLabel(false);
     $('#btn-pause').disabled = true; $('#btn-stop').disabled = true; $('#btn-pause').textContent = '⏸ Tạm dừng';
-    $('#rec-state').textContent = opts.note || 'Đã dừng.';
+    const finishing = !!session && session.provider === 'local' && !opts.discard;
+    $('#rec-state').textContent = opts.note || (finishing ? 'Đang nhận dạng nốt phần vừa ghi…' : 'Đã dừng.');
+    if (opts.discard && session && session.cancel) session.cancel();
     // chờ cả hai phía trả nốt phần cuối: file âm thanh và câu đang nói dở
     const audioDone = recorder ? new Promise((resolve) => {
       const finish = () => resolve(new Blob(rec.chunks, { type: mime || 'audio/webm' }));
@@ -622,12 +700,19 @@
     if (rec.stream) rec.stream.getTracks().forEach((t) => t.stop());
     if (rec.ctx) { rec.ctx.close().catch(() => {}); rec.ctx = null; }
     rec.stopping = Promise.all([audioDone, speechDone]).then((done) => {
-      rec.stopping = null;
+      if (speech) speech.keepAwake(false);
+      const dropped = opts.discard || rec.dropped;
+      rec.stopping = null; rec.dropped = false;
       rec.recorder = null; rec.stream = null; rec.analyser = null; rec.chunks = []; rec.speech = null; rec.live = false;
-      if (opts.discard) { resetLive(); return; }
+      if (dropped) { resetLive(); return; }
       finishRecording(done[0], duration, opts, !!session);
     });
     return rec.stopping;
+  }
+  /* Người dùng chuyển sang cuộc họp mới khi bản ghi vừa dừng còn đang được nhận dạng nốt: bỏ bản ghi đó. */
+  function dropStopping() {
+    rec.dropped = true;
+    if (rec.speech && rec.speech.cancel) rec.speech.cancel();
   }
   function finishRecording(blob, duration, opts, listened) {
     const text = liveText().trim();
@@ -642,8 +727,11 @@
       return;
     }
     setCapture({ blob, ext: blob ? extForMime(blob.type) : '', duration, text });
-    const canProcess = !!text || whisperReady();
-    if (opts.auto !== false && $('#auto-process').checked && canProcess) {
+    // chưa có chữ nào mà bộ nhận dạng trong trang dùng được (lúc ghi chưa tải được, bị ngắt...): bấm xử lý là làm lại từ file
+    const canProcess = !!text || whisperReady() || (!!blob && filePlan() === 'local');
+    if (!text && canProcess && !whisperReady()) {
+      $('#rec-state').textContent = 'Đã dừng. Bản ghi chưa có văn bản: nhấn "Tóm tắt & vẽ sơ đồ tư duy" để chuyển thành văn bản và tóm tắt.';
+    } else if (opts.auto !== false && $('#auto-process').checked && canProcess) {
       $('#rec-state').textContent = 'Đã dừng. Đang tóm tắt và vẽ sơ đồ tư duy…';
       processRecording();
     } else if (!opts.note) {
@@ -756,6 +844,8 @@
     $('#file-progress-bar').style.width = `${Math.round(value * 100)}%`;
     let text;
     if (p.phase === 'transfer') text = `Đang chuẩn bị file… ${Math.round(value * 100)}%`;
+    else if (p.phase === 'download') text = `Đang tải bộ nhận dạng tiếng Việt (chỉ lần đầu)… ${Math.round(value * 100)}%`;
+    else if (p.phase === 'start') text = 'Đang khởi động bộ nhận dạng…';
     else if (p.duration) text = `Đang nghe và nhận dạng… ${fmtTime(p.current)} / ${fmtTime(p.duration)}`;
     else text = `Đang nhận dạng… ${Math.round(value * 100)}%`;
     const words = wordCount(liveText());
@@ -795,7 +885,8 @@
     }
     transcribeImported(file, ext, duration, plan);
   }
-  function transcribeImported(file, ext, duration, provider) {
+  /* source: 'file' (người dùng nhập file) hoặc 'record' (bản ghi micro chưa có văn bản, nhận dạng lại từ file đã ghi). */
+  function transcribeImported(file, ext, duration, provider, source) {
     let current = null;
     const job = speech.transcribeFile(file, {
       provider,
@@ -818,7 +909,7 @@
       onProgress: (progress) => { if (fileJob === current) showFileProgress(progress); },
     });
     // nav: chuyển file có thể mất nhiều phút; người dùng mở cuộc họp khác trong lúc đó thì xong cũng không kéo họ đi
-    current = { job, file, ext, duration, provider, nav: openSeq };
+    current = { job, file, ext, duration, provider, nav: openSeq, source: source || 'file' };
     fileJob = current;
     fileProgress = null;
     setFileBusy(true);
@@ -826,7 +917,7 @@
     $('#live-transcript').hidden = false;
     renderLive();
     showFileProgress({ phase: provider === 'native' ? 'transfer' : 'recognize', value: 0 });
-    $('#rec-state').textContent = `Đang chuyển "${file.name}" thành văn bản…`;
+    $('#rec-state').textContent = source === 'record' ? 'Đang chuyển bản ghi thành văn bản…' : `Đang chuyển "${file.name}" thành văn bản…`;
     return job.promise.then((result) => finishImport(current, null, result), (err) => finishImport(current, err, null));
   }
   function finishImport(current, err, result) {
@@ -838,9 +929,11 @@
     state.live.interim = '';
     let text = liveText().trim();
     if (!text && result && result.text) text = speech.formatUtterance(result.text);
+    const recorded = current.source === 'record';     // bản ghi micro: hủy hay lỗi cũng không được để mất
     if (err && err.code === 'cancelled') {
       resetLive();
-      $('#rec-state').textContent = 'Đã hủy chuyển file thành văn bản.';
+      $('#rec-state').textContent = recorded ? 'Đã hủy. Bản ghi vẫn còn ở bên dưới.' : 'Đã hủy chuyển file thành văn bản.';
+      if (recorded) setCapture({ blob: current.file, ext: current.ext, duration: current.duration, text: '' });
       return;
     }
     const duration = current.duration || (result && result.duration) || 0;
@@ -850,10 +943,11 @@
       $('#rec-state').textContent = message;
       toast(message, true);
       // trên máy chủ vẫn lưu được file để nghe lại; chế độ độc lập không có văn bản thì không có gì để làm
-      if (!LOCAL) setCapture({ blob: current.file, ext: current.ext, duration, text: '', source: 'file' });
+      if (recorded) setCapture({ blob: current.file, ext: current.ext, duration, text: '' });
+      else if (!LOCAL) setCapture({ blob: current.file, ext: current.ext, duration, text: '', source: 'file' });
       return;
     }
-    setCapture({ blob: current.file, ext: current.ext, duration, text, source: 'file' });
+    setCapture({ blob: current.file, ext: current.ext, duration, text, source: recorded ? undefined : 'file' });
     if (err) {
       toast(`${err.message} Đã giữ phần chuyển được thành văn bản.`, true);
       $('#rec-state').textContent = 'Mới chuyển được một phần file. Nhấn "Tóm tắt & vẽ sơ đồ tư duy" để xử lý phần đã có.';
@@ -891,6 +985,15 @@
   async function processRecording(navSince) {
     const capture = state.capture;
     if (!capture) { toast('Chưa có bản ghi âm', true); return; }
+    if (!capture.text && capture.blob && !whisperReady() && filePlan() === 'local') {
+      if (fileJob) return;
+      const { blob, ext, duration } = capture;
+      state.capture = null;
+      resetLive();
+      $('#preview').hidden = true;
+      transcribeImported(new File([blob], `ban-ghi.${ext}`, { type: blob.type }), ext, duration, 'local', 'record');
+      return;
+    }
     try {
       setProgress('Đang tạo cuộc họp…');
       // để biết người dùng có mở cuộc họp khác trong lúc đang gửi (hay đang chuyển file) hay không
@@ -1367,6 +1470,7 @@
   $('#live-captions').checked = true;   // mặc định cho tới khi biết máy chủ có Whisper hay không
   renderSttLine();
   refreshFileSupport();
+  if (asr) asr.check();      // đã tải bộ nhận dạng chưa, nặng bao nhiêu
   loadHealth();
   loadMeetings().catch((err) => toast(err.message, true));
   if (!LOCAL) setInterval(loadHealth, 30000);

@@ -28,7 +28,7 @@ small, .small { font-size: 12.5px; }
 .muted { color: var(--muted); }
 
 .topbar {
-  display: flex; justify-content: space-between; align-items: center; gap: 16px;
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px;
   padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--border);
   position: sticky; top: 0; z-index: 10;
 }
@@ -36,7 +36,8 @@ small, .small { font-size: 12.5px; }
 .brand p { margin: 0; color: var(--muted); font-size: 13px; }
 .logo { font-size: 28px; }
 .ai-status { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-.server-box { flex: 1; max-width: 520px; font-size: 13px; }
+/* bề ngang tối thiểu: iPad có thêm dòng gợi ý cài thì ô này từng bị ép còn một chữ mỗi dòng */
+.server-box { flex: 1 1 240px; max-width: 520px; font-size: 13px; }
 .server-box summary { cursor: pointer; color: var(--muted); padding: 4px 0; overflow-wrap: anywhere; }
 .server-box[open] summary { margin-bottom: 6px; }
 .server-box p { margin: 0 0 8px; }
@@ -145,6 +146,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #c7d2fe; border-c
 .stt-line { margin: 14px 0 0; font-size: 13.5px; color: var(--muted); }
 .stt-line.ok { color: #065f46; }
 .stt-line.warn { color: #92400e; }
+.asr-box { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 8px; }
+.asr-box .progress-track { width: 100%; }
 .live-preview { margin-top: 12px; padding: 12px 14px; background: #f9fafb; border: 1px solid var(--border); border-radius: 10px; }
 .live-preview h3 { margin: 0 0 8px; }
 .live-summary { margin: 0 0 10px; padding-left: 20px; font-size: 14px; }
@@ -253,12 +256,12 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #c7d2fe; border-c
   .layout { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; max-height: 260px; border-right: none; border-bottom: 1px solid var(--border); }
   .grid-2 { grid-template-columns: 1fr; }
-  .topbar { flex-direction: column; align-items: flex-start; }
+  .topbar { flex-direction: column; flex-wrap: nowrap; align-items: flex-start; gap: 16px; }
   .content { padding: 12px; }
   .result-header { flex-direction: column; }
   .mindmap-container { height: 420px; }
   .mindmap-container.live { height: 280px; }
-  .server-box { max-width: none; width: 100%; }
+  .server-box { flex: none; max-width: none; width: 100%; }
   /* nút có chữ dài ("Lưu chỉnh sửa (ứng dụng sẽ học theo)") xuống dòng thay vì đẩy thẻ tràn ra ngoài màn hình */
   .btn { white-space: normal; max-width: 100%; }
 }

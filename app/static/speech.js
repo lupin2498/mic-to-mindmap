@@ -1,8 +1,10 @@
-/* Nhận dạng giọng nói TRỰC TIẾP bằng dịch vụ có sẵn của thiết bị, không cần Whisper hay máy chủ AI.
+/* Nhận dạng giọng nói TRỰC TIẾP trên thiết bị, không cần Whisper hay máy chủ AI.
 
-   Hai nguồn, cùng một giao diện:
+   Ba nguồn, cùng một giao diện:
    - "native": plugin M2MSpeech của ứng dụng di động (Android: SpeechRecognizer, iOS: SFSpeechRecognizer);
-   - "web":    Web Speech API của trình duyệt (Chrome, Edge, Safari).
+   - "web":    Web Speech API của trình duyệt (Chrome, Edge, Safari);
+   - "local":  bộ nhận dạng chạy ngay trong trang (asr/asr.js, chỉ có ở bản cài PWA). iPhone luôn dùng nguồn này vì
+               Safari không cho ứng dụng ở màn hình chính dùng Web Speech; máy khác chuyển sang nó khi Web Speech lỗi.
 
    Dịch vụ của thiết bị tự ngắt sau mỗi quãng im lặng hoặc sau khoảng một phút, nên phiên ở đây tự chạy lại cho tới khi
    người dùng dừng: với người dùng đó là một lần ghi liên tục.
@@ -20,7 +22,8 @@
    - "native": app chuyển file sang plugin M2MSpeech (từng khúc base64), plugin giải mã rồi đưa cho bộ nhận dạng của
      máy (Android 13+: SpeechRecognizer đọc âm thanh từ file; iOS: SFSpeechRecognizer theo từng đoạn dưới một phút);
    - "web": Chrome/Edge 133+ nhận dạng từ một MediaStreamTrack: trang phát file trong im lặng qua Web Audio và đưa
-     luồng đó cho Web Speech API, nên mất đúng bằng thời lượng file. */
+     luồng đó cho Web Speech API, nên mất đúng bằng thời lượng file;
+   - "local": giải mã file từng khúc rồi nhận dạng ngay trong trang (iPhone, Chrome trên Android). */
 (function (root) {
   'use strict';
 
@@ -42,6 +45,9 @@
     // nhận dạng từ file ghi âm có sẵn
     unsupported: 'Máy này chưa chuyển được file ghi âm thành văn bản: bộ nhận dạng giọng nói của máy không nhận âm thanh từ file. Hãy ghi trực tiếp bằng nút ghi âm hoặc dùng máy chủ có Whisper.',
     format: 'Không đọc được file âm thanh này. Hãy dùng file m4a, mp3, wav, aac hoặc ogg.',
+    // bộ nhận dạng chạy ngay trong trang
+    'model-download': 'Chưa tải được bộ nhận dạng giọng nói (chỉ lần đầu mới cần tải). Kiểm tra mạng rồi thử lại.',
+    'model-start': 'Không khởi động được bộ nhận dạng giọng nói trên máy này. Hãy đóng bớt ứng dụng khác rồi thử lại.',
     cancelled: 'Đã hủy nhận dạng file.',
     busy: 'Bộ nhận dạng giọng nói đang bận (đang ghi âm hoặc đang nhận dạng file khác). Hãy thử lại sau.',
   };
@@ -67,10 +73,22 @@
     return root.SpeechRecognition || root.webkitSpeechRecognition || null;
   }
 
-  /* Nguồn nhận dạng dùng được trên máy này.
-     recordAudio: có thể vừa nhận dạng vừa ghi file âm thanh hay không (điện thoại chỉ cho một bên dùng micro). */
-  function support() {
+  /* Bộ nhận dạng chạy ngay trong trang, nếu bản này có và dùng được cho ngôn ngữ đó. */
+  function localAsr(lang) {
+    const asr = root.M2MAsr;
+    return asr && !nativePlugin() && asr.supported(lang || 'vi-VN') ? asr : null;
+  }
+  let webBroken = false;     // Web Speech đã lỗi hẳn trong lần mở này: từ giờ dùng luôn bộ nhận dạng trong trang
+  function preferLocal(lang) {
+    return !!localAsr(lang) && (!webCtor() || isIOS() || webBroken);
+  }
+
+  /* Nguồn nhận dạng dùng được trên máy này cho ngôn ngữ `lang` (bỏ trống: tiếng Việt).
+     recordAudio: có thể vừa nhận dạng vừa ghi file âm thanh hay không (điện thoại chỉ cho một bên dùng micro; bộ nhận
+     dạng trong trang nghe từ chính luồng đang ghi nên không vướng). */
+  function support(lang) {
     if (nativePlugin()) return { provider: 'native', recordAudio: false, label: 'thiết bị' };
+    if (preferLocal(lang)) return { provider: 'local', recordAudio: true, label: 'máy này' };
     if (webCtor()) return { provider: 'web', recordAudio: !(isAndroid() || isIOS()), label: 'trình duyệt' };
     return { provider: null, recordAudio: true, label: '' };
   }
@@ -80,6 +98,7 @@
     const lang = String(language || '').toLowerCase();
     if (lang.indexOf('vi') === 0) return 'vi-VN';
     if (lang.indexOf('en') === 0) return lang.length > 2 && lang.indexOf('-') === 2 ? language : 'en-US';
+    if (preferLocal('vi-VN')) return 'vi-VN';       // bộ nhận dạng trong trang chỉ có tiếng Việt
     const device = String((root.navigator && root.navigator.language) || '').toLowerCase();
     if (device.indexOf('en') === 0) return 'en-US';
     return 'vi-VN';
@@ -318,6 +337,46 @@
     };
   }
 
+  // ------------------------------------------------ bộ nhận dạng chạy ngay trong trang
+  /* opts.stream: luồng micro mà trang đang ghi (bỏ trống thì phiên tự mở micro). */
+  function createLocal(opts) {
+    const session = localAsr(opts.lang).createLive(Object.assign({}, opts, {
+      onError: (error) => call(opts.onError, { code: error.code, message: describe(error.code, error.detail), fatal: true }),
+    }));
+    return Object.assign({}, session, {
+      start: () => session.start().catch((err) => { throw makeError(MESSAGES[err.code] ? err.code : 'unknown', err.message); }),
+    });
+  }
+  /* Bắt đầu bằng Web Speech; nó lỗi hẳn (bị chặn, mất mạng, thiếu gói ngôn ngữ...) thì nghe tiếp bằng bộ nhận dạng
+     trong trang, người dùng không phải bấm lại. */
+  function createWebThenLocal(opts) {
+    let current = null, starting = null, wanted = 'on';     // wanted: 'on' | 'paused' | 'off'
+    const web = createWeb(Object.assign({}, opts, {
+      onError(error) {
+        if (!error.fatal) { call(opts.onError, error); return; }
+        webBroken = true;
+        const local = createLocal(opts);
+        current = local;
+        if (wanted === 'off') { starting = Promise.resolve(); return; }
+        starting = local.start().then(() => {
+          if (wanted === 'paused') local.pause();
+        });
+        starting.catch((err) => call(opts.onError, { code: err.code, message: err.message, fatal: true }));
+      },
+    }));
+    current = web;
+    const settled = () => (starting || Promise.resolve()).catch(() => {});
+    return {
+      get provider() { return current.provider; },
+      start() { return web.start().catch((err) => { if (!starting) throw err; return starting; }); },
+      pause() { wanted = 'paused'; return current === web ? web.pause() : settled().then(() => current.pause()); },
+      resume() { wanted = 'on'; return current === web ? web.resume() : settled().then(() => current.resume()); },
+      stop() { wanted = 'off'; return current === web ? web.stop() : settled().then(() => current.stop()); },
+      cancel() { wanted = 'off'; if (current.cancel) current.cancel(); else current.stop(); },
+      isActive() { return current.isActive(); },
+    };
+  }
+
   /* Tạo một phiên nhận dạng. Ném lỗi (code = 'unavailable') nếu máy không có nguồn nhận dạng nào. */
   function create(options) {
     const opts = Object.assign({ lang: 'vi-VN' }, options || {});
@@ -341,7 +400,8 @@
         isActive() { return current.isActive(); },
       };
     }
-    if (webCtor()) return createWeb(opts);
+    if (preferLocal(opts.lang)) return createLocal(opts);
+    if (webCtor()) return localAsr(opts.lang) ? createWebThenLocal(opts) : createWeb(opts);
     throw makeError('unavailable');
   }
 
@@ -377,7 +437,8 @@
     return false;
   }
   function webFileSupport(reason) {
-    if (webTrackSupport()) return { provider: 'web', label: 'trình duyệt', realtime: true };
+    if (webTrackSupport() && !webBroken) return { provider: 'web', label: 'trình duyệt', realtime: true };
+    if (localAsr()) return { provider: 'local', label: 'máy này', realtime: false };
     return { provider: null, label: '', realtime: false, reason: reason || '' };
   }
   /* Máy này chuyển được file ghi âm có sẵn thành văn bản bằng cách nào (không tính Whisper trên máy chủ). */
@@ -640,14 +701,41 @@
     };
   }
 
+  /* Bộ nhận dạng trong trang đọc file. */
+  function transcribeFileLocal(file, opts) {
+    const segments = [];
+    const job = localAsr().transcribeFile(file, Object.assign({}, opts, {
+      onFinal: (text) => { segments.push(text); call(opts.onFinal, text); },
+    }));
+    return {
+      provider: 'local',
+      cancel: job.cancel,
+      promise: job.promise.catch((err) => { throw fileError(err && err.code, err && err.message, segments); }),
+    };
+  }
+  /* Trình duyệt không nhận dạng được file ngay từ đầu (mất mạng, dịch vụ bị chặn) thì chuyển sang bộ nhận dạng trong
+     trang. Đã ra được vài câu rồi mới lỗi thì giữ phần đó và báo như thường. */
+  function transcribeFileWebThenLocal(file, opts) {
+    let current = transcribeFileWeb(file, opts);
+    const promise = current.promise.catch((err) => {
+      if (err.partialText || err.code === 'cancelled' || err.code === 'format') throw err;
+      webBroken = true;
+      current = transcribeFileLocal(file, opts);
+      return current.promise;
+    });
+    return { provider: 'web', promise, cancel() { current.cancel(); } };
+  }
+
   /* Chuyển một file ghi âm có sẵn thành văn bản. Trả về {provider, promise, cancel}. options.provider: kết quả của
      fileSupport() (bỏ trống thì tự chọn). onFinal(text): một đoạn đã chốt; onPartial(text): đoạn đang dở;
-     onProgress({phase: 'transfer' | 'recognize', value 0..1, current?, duration?}). */
+     onProgress({phase: 'download' | 'start' | 'transfer' | 'recognize', value 0..1, current?, duration?}); "download" và
+     "start" là lúc bộ nhận dạng trong trang đang được tải và khởi động. */
   function transcribeFile(file, options) {
     const opts = Object.assign({ lang: 'vi-VN', provider: null }, options || {});
-    const provider = opts.provider || (nativeFilePlugin() ? 'native' : webTrackSupport() ? 'web' : null);
+    const provider = opts.provider || (nativeFilePlugin() ? 'native' : webFileSupport().provider);
     if (provider === 'native' && nativeFilePlugin()) return transcribeFileNative(file, opts);
-    if (provider === 'web' && webCtor()) return transcribeFileWeb(file, opts);
+    if (provider === 'local' && localAsr()) return transcribeFileLocal(file, opts);
+    if (provider === 'web' && webCtor()) return localAsr() ? transcribeFileWebThenLocal(file, opts) : transcribeFileWeb(file, opts);
     return { provider: null, promise: Promise.reject(fileError('unsupported', '', [])), cancel() {} };
   }
 

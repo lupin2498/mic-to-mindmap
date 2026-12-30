@@ -41,6 +41,7 @@
 - Bộ máy không cần AI: mẫu giống thật trong `tests/samples.py` (họp, bài giảng, ghi chú ngắn, văn bản nhận dạng giọng nói, giao việc đích danh, nói một mạch không dấu câu), khẳng định hành vi ở `tests/test_engine.py`, so Python với JavaScript trên hơn 5.000 ca (đợt 14/11 thử thêm 10 hạt giống, khớp hết); còn thiếu bản ghi thật dài hàng giờ, ngôn ngữ ngoài Việt/Anh, người phụ trách gọi bằng "X ơi".
 - Giao diện: 38 bước E2E (máy tính, 390px, `mobile/www` khác origin, chế độ độc lập, nhận dạng giọng nói giả qua Web Speech API và plugin, nhập file ghi âm qua Web Speech API nhận MediaStreamTrack và qua plugin giả, dịch vụ tự tắt giữa lúc nghe file, rời trang/mở cuộc họp khác/bấm cuộc họp mới khi đang chuyển file, đổi chiều cao khung nhìn khi đang phóng to và sửa nút sơ đồ, xóa cuộc họp đúng lúc chế độ độc lập đang ghi nó); chưa đụng `#mm-zoom-out`; chưa chạy Firefox, WebKit; chưa có bàn phím ảo thật.
 - Di động: kiểm tĩnh cấu hình, test JVM (vòng lặp nghe liên tục, điều phối nhận dạng từ file kể cả nhịp báo tiến trình, bơm âm thanh, đổi tần số) và dựng gói trên CI; phần dùng API Android/iOS thật (MediaCodec, SpeechRecognizer với EXTRA_AUDIO_SOURCE, SFSpeechRecognizer, AVAudioFile) chỉ mới được biên dịch; chưa chạy app trên máy ảo hay thiết bị.
+- Bộ nhận dạng trong trang (`app/static/asr/`): 18 test Node, 6 bước E2E `iphone-*`/`pwa-chuyen-sang-may` với mô hình đồ chơi; mô hình thật chỉ kiểm tay (WebKitGTK giả iPhone và Chromium, giọng đọc FLEURS): còn thiếu iPhone thật, tiếng họp thật nhiều người nói, micro xa.
 - Whisper thật, Ollama thật: chưa kiểm.
 
 ## Việc còn treo
@@ -57,7 +58,9 @@
 - [ ] Thử nhập file ghi âm trên máy thật (cả khi app ở nền hoặc tắt màn hình giữa chừng): dịch vụ nào của Android nhận `EXTRA_AUDIO_SOURCE` (bộ nhận dạng trên máy, ứng dụng Google, máy không có Google), file m4a/mp3/amr/ogg dài 1 giờ, iPhone có và không có nhận dạng tiếng Việt trên máy.
 
 ## Ghi nhanh
-- (trống)
+- WebKitGTK (`webkit2gtk-driver` + selenium + xvfb) chạy được bản PWA với user agent iPhone: bắt lỗi riêng của WebKit mà Chromium không có, không cần máy Mac.
+- Đo ngưỡng cắt đoạn/ngắt câu của bộ nhận dạng trên giọng thật (FLEURS `vi_vn`, tập dev) chứ đừng chỉnh theo mô hình đồ chơi: đồ chơi đúng 100% ở mọi ngưỡng.
+- E2E chạy bốn phần song song làm lộ chỗ bài test không chờ đúng việc (bước `ket-qua`): sửa cách chờ, đừng tăng thời gian chờ.
 
 ## Nhật ký
 - 2026-11-13 | nhánh ccr-58431d82-km60c8 | lượt 1: toàn bộ backend, giao diện, cấu hình di động | pytest 45 → 94, E2E 0 → 19 | sửa 27 lỗi (7 nghiêm trọng) trong 5 commit | phiên bị ngắt trước khi viết sổ tay và báo cáo | không rõ thời lượng
@@ -65,3 +68,4 @@
 - 2026-11-14 | nhánh ccr-917aaad6-9ufq0r | nâng cấp (không phải lượt test-fix-bug): nói ra văn bản bằng nhận dạng của thiết bị, tóm tắt và sơ đồ tư duy bằng thuật toán, app chạy độc lập | pytest 100 → 118, E2E 20 → 31, thêm 18 test JVM cho Android | 2 lần đỏ trên CI do phông chữ khác máy phát triển (đã sửa ở `mindmap.js` và bài test)
 - 2026-11-14 | nhánh ccr-917aaad6-9ufq0r | thêm tính năng nhập bản ghi âm có sẵn (không cần AI): plugin Android/iOS nhận dạng từ file, Chrome nhận dạng từ MediaStreamTrack | pytest 120, E2E 34, JVM 41 | chưa thử trên máy thật
 - 2026-11-14 | nhánh ccr-917aaad6-9ufq0r | lượt test-fix-bug: nhập file, nhận dạng giọng nói, bộ máy không cần AI, giao diện điện thoại, plugin | pytest 120 → 122, E2E 34 → 38, JVM 41 → 42 | sửa 10 lỗi (3 cao) + 1 khẳng định lỏng | 1 lần đỏ trên CI do phông rộng hơn (lộ thêm lỗi nút không xuống dòng, đã sửa) | khoảng 1 giờ
+- 2026-12-30 | nhánh ccr-917aaad6-9ufq0r | sửa lỗi iPhone không nhận dạng được giọng nói, thêm nhập bản ghi âm trên iPhone: bản PWA mang theo bộ nhận dạng tiếng Việt chạy trong trang | pytest 127 → 133, E2E 39 → 45, thêm 18 test Node | sai 9% số từ trên 361 câu FLEURS | chưa thử trên iPhone thật

@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 /* Kiểm thử giao diện thật bằng Playwright (Chromium, micro giả, nhận dạng giọng nói giả).
    - Tự bật máy chủ FastAPI trên thư mục dữ liệu tạm (không Ollama, không Whisper).
-   - Tự dựng mobile/www và phục vụ ở origin khác: đó là bản ĐỘC LẬP (không máy chủ, lưu IndexedDB), cũng dùng để kiểm
-     bản di động gọi API chéo origin khi người dùng nhập địa chỉ máy chủ.
+   - Tự dựng bản di động (như mobile/www) vào thư mục tạm và phục vụ ở origin khác: đó là bản ĐỘC LẬP (không máy chủ, lưu
+     IndexedDB), cũng dùng để kiểm bản di động gọi API chéo origin khi người dùng nhập địa chỉ máy chủ. Mọi thứ nằm trong
+     thư mục tạm nên chạy được nhiều lần --grep khác nhau cùng lúc.
    - Nhận dạng giọng nói: trang nào cũng được gắn một Web Speech API giả điều khiển được (window.__say...), hoặc một
      plugin M2MSpeech giả của ứng dụng di động; không bước nào gọi dịch vụ nhận dạng thật.
+   - Bản PWA có bộ nhận dạng chạy ngay trong trang (asr/): chạy thật, chỉ thay mô hình tiếng Việt bằng mô hình "đồ chơi"
+     vài chục KB trong asr-fixture/ (nghe các cặp âm sin, xem make_asr_fixture.py).
    Chạy:  node tests/e2e/run.js                 (tất cả)
           node tests/e2e/run.js --grep ghi-am   (lọc theo tên bước; không khớp bước nào là lỗi)
+          node tests/e2e/run.js --shard 1/4     (chia các bước làm 4 phần, chạy phần 1; các phần chạy cùng lúc được)
           E2E_OUT=<thư mục> để lưu ảnh chụp. In PASS/FAIL từng bước, thoát mã khác 0 khi có bước đỏ. */
 'use strict';
 const { spawn, execFileSync } = require('child_process');
@@ -22,8 +26,13 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const OUT = process.env.E2E_OUT || path.join(os.tmpdir(), 'm2m-e2e');
 const grepIdx = process.argv.indexOf('--grep');
 const GREP = grepIdx > -1 ? process.argv[grepIdx + 1] : '';
+const shardIdx = process.argv.indexOf('--shard');
+const [SHARD, SHARDS] = shardIdx > -1 ? process.argv[shardIdx + 1].split('/').map(Number) : [1, 1];
 const DESKTOP = { width: 1280, height: 800 };
 const PHONE = { width: 390, height: 844 };
+const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36';
+const ASR_FIXTURE = path.join(__dirname, 'asr-fixture');
 const XSS = '<img src=x onerror="window.__xss=(window.__xss||0)+1">';
 const VI = 'Hôm nay chúng ta họp về kế hoạch ra mắt sản phẩm mới. Kế hoạch ra mắt dự kiến vào tháng 12. ' +
   'Khách hàng đã phản hồi tốt về bản thử nghiệm. Bộ phận marketing cần chuẩn bị chiến dịch quảng cáo cho sản phẩm mới. ' +
@@ -350,8 +359,12 @@ step('ket-qua: sửa tóm tắt, đánh giá, sửa transcript, thông báo "đ�
   await page.fill('#edit-transcript', old.replace('bản thử nghiệm', 'bản beta'));
   await page.click('#btn-save-transcript');
   await until(() => page.evaluate(() => document.querySelector('#save-transcript-msg').textContent.includes('"thử nghiệm"→"beta"')), 'thông báo học thuật ngữ');
+  // chờ đúng lượt phân tích mới: máy bận thì ngay sau cú bấm trang vẫn còn hiện kết quả cũ
+  const again = page.waitForResponse(async (r) => r.request().method() === 'GET' && /\/api\/meetings\/[0-9a-f]{12}$/.test(r.url()) && !(await r.json()).processing);
   await page.click('#btn-save-transcript-reanalyze');
+  await again;
   await until(() => page.evaluate(() => document.querySelector('#result-status').hidden && !!document.querySelector('#result-meta').textContent), 'phân tích lại xong');
+  await page.waitForTimeout(100);
   // đổi tiêu đề; để trống thì trả về tiêu đề cũ thay vì hiện ô rỗng
   await page.fill('#result-title', 'Họp đã đổi tên');
   await page.press('#result-title', 'Tab');
@@ -1570,10 +1583,18 @@ step('pwa: bản cài PWA cài được, mở và tóm tắt được khi mất 
   await page.context().setOffline(false);
   eq(page.requests.filter((u) => !u.startsWith(PWA) && !u.startsWith('data:') && !u.startsWith('blob:')), [], 'không gọi ra ngoài');
   // iPhone: Safari không có nút cài tự động, chỉ cách thêm vào màn hình chính; tắt gợi ý thì không hiện lại
-  const iphone = await open(null, PHONE, { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
+  const iphone = await open(null, PHONE, { userAgent: IPHONE_UA });
   await iphone.goto(PWA);
   await iphone.waitForSelector('#btn-new-meeting');
   assert(/Chia sẻ.*Thêm vào MH chính/.test(await iphone.textContent('#install-hint')) && await iphone.isVisible('#install-row'), 'hướng dẫn cài trên iPhone');
+  // iPad: đầu trang có thêm dòng gợi ý cài, ô "Máy chủ AI" từng bị ép còn một chữ mỗi dòng
+  for (const width of [390, 768, 820, 1024, 1180, 1366]) {
+    await iphone.setViewportSize({ width, height: 1000 });
+    const box = await iphone.evaluate(() => ({ summary: document.querySelector('#server-summary').offsetHeight, header: document.querySelector('.topbar').offsetHeight }));
+    assert(box.summary < 60 && box.header < (width < 760 ? 330 : 170), `đầu trang gọn ở bề ngang ${width}px: ${JSON.stringify(box)}`);
+    assert(await noOverflow(iphone), `không tràn ngang ở ${width}px`);
+  }
+  await iphone.setViewportSize(PHONE);
   await iphone.click('#btn-install-close');
   assert(await iphone.isHidden('#install-row'), 'tắt được gợi ý');
   await iphone.reload();
@@ -1581,6 +1602,217 @@ step('pwa: bản cài PWA cài được, mở và tóm tắt được khi mất 
   assert(await iphone.isHidden('#install-row'), 'đã tắt thì không hiện lại');
   eq(iphone.errors, [], 'không lỗi trên iPhone');
   await iphone.context().close();
+});
+
+// ------------------------------------------- bộ nhận dạng chạy ngay trong trang (bản PWA; iPhone luôn dùng nó)
+const TONES = ['Họp kế hoạch ra mắt sản phẩm mới.', 'Mục tiêu là hoàn thành trong quý bốn.',
+  'Anh bình phụ trách thiết kế giao diện trước ngày mười lăm tháng mười.', 'Chị lan chuẩn bị nội dung truyền thông trong tuần này.',
+  'Quyết định chọn phương án hai.'];       // các câu trong speech.mp3, speech-*.m4a (SPEECH ở make_asr_fixture.py)
+const TONES_TITLE = 'Kế hoạch, ra mắt';    // tiêu đề tự đặt cho các câu trên
+const recording = (name) => fs.readFileSync(path.join(ASR_FIXTURE, name));
+const flat = (text) => text.split(/\s+/).join(' ').trim();
+/* iPhone, ứng dụng ở màn hình chính: webkitSpeechRecognition có đó nhưng gọi là bị từ chối. Mở bản PWA mới tinh. */
+async function openIphone(extra) {
+  served.offline = false;
+  served.log.length = 0;
+  const page = await open(null, PHONE, Object.assign({ userAgent: IPHONE_UA }, extra || {}));
+  await page.addInitScript(() => { if (window.__sr) window.__sr.failStart = true; });
+  return page;
+}
+async function loadIphone(page) {
+  await page.goto(PWA);
+  await page.waitForSelector('#btn-new-meeting');
+  await until(() => page.evaluate(() => document.querySelector('#badge-whisper').textContent === 'Giọng nói: nhận dạng trên máy'), 'dùng bộ nhận dạng trong trang');
+}
+/* Micro giả phát một bản ghi âm mẫu, đúng nhịp thật. */
+async function micPlays(page, name) {
+  await page.addInitScript((base64) => {
+    window.__mic = { constraints: [], tracks: [] };
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      window.__mic.constraints.push(constraints);
+      const ctx = new AudioContext();
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const source = ctx.createBufferSource();
+      source.buffer = await ctx.decodeAudioData(bytes.buffer);
+      const out = ctx.createMediaStreamDestination();
+      source.connect(out);
+      source.start();
+      source.onended = () => { window.__mic.ended = true; };
+      window.__mic.tracks.push(...out.stream.getTracks());
+      return out.stream;
+    };
+  }, recording(name).toString('base64'));
+}
+const outside = (page) => page.requests.filter((u) => !u.startsWith(PWA) && !u.startsWith('data:') && !u.startsWith('blob:'));
+
+step('iphone-nhap-file: iPhone nhập bản ghi âm có sẵn → nhận dạng ngay trong trang → tự tóm tắt; tải một lần, sau đó không cần mạng', async (ctx) => {
+  const page = ctx.page = await openIphone();
+  await loadIphone(page);
+  await until(async () => /Lần đầu cần tải bộ nhận dạng tiếng Việt \(15 MB/.test(await page.textContent('#stt-line')), 'báo trước dung lượng cần tải');
+  eq(await page.textContent('#btn-asr-download'), '⬇ Tải bộ nhận dạng tiếng Việt (15 MB)', 'nút tải sẵn');
+  assert(await page.isVisible('#file-pick'), 'iPhone có nút nhập bản ghi âm');
+  assert(/ứng dụng Ghi âm của iPhone.*Lưu vào Tệp/.test(await page.textContent('#file-note')), 'chỉ cách lấy bản ghi từ ứng dụng Ghi âm');
+  eq(served.log, [], 'chưa dùng tới thì chưa tải gì');
+  assert(await noOverflow(page), 'không tràn ngang');
+  await page.screenshot({ path: path.join(OUT, 'iphone-truoc-khi-tai.png'), fullPage: true });
+  await page.setInputFiles('#audio-file', { name: 'Bản ghi mới 5.m4a', mimeType: 'audio/x-m4a', buffer: recording('speech-opus.m4a') });
+  await until(() => page.evaluate(() => !document.querySelector('#file-progress').hidden || document.querySelector('#tab-result').classList.contains('active')), 'hiện tiến trình');
+  await waitResult(page, TONES_TITLE);
+  eq(flat(await page.inputValue('#edit-transcript')), TONES.join(' '), 'văn bản đúng từng câu');
+  eq(await page.textContent('#transcript-source'), '(nhận dạng từ file ghi âm)', 'nguồn văn bản');
+  assert(await page.isVisible('#result-audio'), 'lưu cả file để nghe lại');
+  assert(/⏱ 00:15/.test(await page.textContent('#result-meta')), `thời lượng: ${await page.textContent('#result-meta')}`);
+  assert((await page.locator('#mindmap .mm-node').count()) >= 4, 'có sơ đồ tư duy');
+  assert((await page.inputValue('#edit-decisions')).includes('phương án hai'), 'có quyết định');
+  eq(await page.evaluate(() => window.__sr.starts), 0, 'không đụng tới dịch vụ nhận dạng của Safari');
+  // bộ chạy tải theo từng khúc 8 MB
+  eq(served.log.filter((r) => r.rel.endsWith('.wasm')).map((r) => r.range), ['bytes=0-8388607', 'bytes=8388608-14848851'], 'tải theo khúc');
+  eq(new Set(served.log.map((r) => r.rel)).size, 5, 'tải đủ bộ chạy và mô hình');
+  await page.click('.tab[data-tab="record"]');
+  assert(await page.isHidden('#asr-box') && !/Lần đầu/.test(await page.textContent('#stt-line')), 'tải xong thì thôi nhắc tải');
+  // lần sau: tắt mạng, mở lại ứng dụng, nhập file mp3 vẫn chạy và không tải gì
+  served.log.length = 0;
+  served.offline = true;
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.context().setOffline(true);
+  await page.reload();
+  await page.waitForSelector('#btn-new-meeting');
+  await until(async () => !/Lần đầu/.test(await page.textContent('#stt-line')) && await page.isHidden('#asr-box'), 'biết là đã tải rồi');
+  await page.fill('#meeting-title', 'Không có mạng');
+  await page.setInputFiles('#audio-file', { name: 'hop.mp3', mimeType: 'audio/mpeg', buffer: recording('speech.mp3') });
+  await waitResult(page, 'Không có mạng');
+  eq(flat(await page.inputValue('#edit-transcript')), TONES.join(' '), 'văn bản đúng khi không có mạng');
+  eq(served.log, [], 'không tải lại gì');
+  await page.context().setOffline(false);
+  // file không phải âm thanh: báo rõ, không tạo cuộc họp
+  const before = await page.locator('#meeting-list li').count();
+  await page.click('.tab[data-tab="record"]');
+  await page.setInputFiles('#audio-file', { name: 'anh.m4a', mimeType: 'audio/x-m4a', buffer: Buffer.from('không phải âm thanh'.repeat(50)) });
+  await until(async () => /Không đọc được/.test(await recState(page)), 'báo file không đọc được');
+  assert(await page.isHidden('#file-progress') && await page.isEnabled('#btn-record'), 'giao diện trở lại như cũ');
+  eq(await page.locator('#meeting-list li').count(), before, 'không tạo cuộc họp rỗng');
+  eq(outside(page), [], 'không gọi ra ngoài');
+}, { allow: /ERR_INTERNET_DISCONNECTED|ERR_EMPTY_RESPONSE/ });
+
+step('iphone-ghi-am: iPhone nói → chữ hiện dần → dừng là nhận dạng nốt câu cuối, tự tóm tắt, lưu âm thanh; giữ nguyên tiếng micro', async (ctx) => {
+  const page = ctx.page = await openIphone();
+  await micPlays(page, 'speech.mp3');
+  await loadIphone(page);
+  await page.fill('#meeting-participants', 'Bình, Lan');
+  await page.tap('#btn-record');
+  await until(() => page.evaluate(() => window.__mic.tracks.length === 1), 'mở micro');
+  eq(await page.evaluate(() => window.__mic.constraints), [{ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } }], 'không bật khử vọng cho bộ nhận dạng');
+  await until(async () => (await recState(page)) === 'Đang ghi và chuyển thành văn bản…', 'mô hình sẵn sàng', 15000);
+  await until(() => page.evaluate(() => !!document.querySelector('#live-transcript .interim') && document.querySelector('#live-transcript .interim').textContent.length > 5), 'có chữ tạm khi đang nói', 15000);
+  await until(async () => (await page.textContent('#live-transcript')).includes(TONES[1]), 'câu nói xong được chốt', 20000);
+  assert(await noOverflow(page), 'không tràn ngang khi đang ghi');
+  await page.screenshot({ path: path.join(OUT, 'iphone-dang-ghi.png'), fullPage: true });
+  // bấm dừng ngay khi câu cuối vừa phát hết: phần chưa kịp nhận dạng không được mất
+  await until(() => page.evaluate(() => window.__mic.ended), 'nói hết', 20000);
+  await page.tap('#btn-stop');
+  await waitResult(page, TONES_TITLE);
+  eq(flat(await page.inputValue('#edit-transcript')), TONES.join(' '), 'văn bản đủ, đúng');
+  eq(await page.textContent('#transcript-source'), '(nhận dạng trực tiếp khi nói)', 'nguồn văn bản');
+  eq(await page.evaluate(() => window.__mic.tracks.map((t) => t.readyState)), ['ended'], 'tắt micro khi dừng');
+  assert(await page.isVisible('#result-audio'), 'có âm thanh để nghe lại');
+  eq(await page.evaluate(() => window.__sr.starts), 0, 'không đụng tới dịch vụ nhận dạng của Safari');
+  eq(outside(page), [], 'không gọi ra ngoài');
+});
+
+step('iphone-mat-mang: chưa tải được bộ nhận dạng thì vẫn ghi, báo rõ, có mạng lại thì chuyển bản ghi thành văn bản', async (ctx) => {
+  const page = ctx.page = await openIphone();
+  await micPlays(page, 'speech.mp3');
+  await loadIphone(page);
+  await until(() => page.isVisible('#btn-asr-download'), 'có nút tải');
+  served.offline = true;
+  await page.tap('#btn-record');
+  await until(async () => /Chưa tải được bộ nhận dạng/.test(await page.textContent('#asr-text')) && (await page.textContent('#btn-asr-download')) === '↻ Thử lại', 'báo chưa tải được', 30000);
+  assert(await page.evaluate(() => !document.querySelector('#btn-stop').disabled), 'vẫn đang ghi');
+  eq(await recState(page), 'Đang ghi âm (đã ngừng chuyển thành văn bản)…', 'báo vẫn ghi âm');
+  await until(() => page.evaluate(() => window.__mic.ended), 'nói hết', 25000);
+  await page.tap('#btn-stop');
+  await until(async () => /chưa có văn bản/.test(await recState(page)), 'dừng thì báo chưa có văn bản');
+  assert(await page.isVisible('#audio-preview') && await page.isEnabled('#btn-process'), 'bản ghi còn đó');
+  // vẫn mất mạng: thử lại thì báo lỗi, bản ghi không mất
+  await page.tap('#btn-process');
+  await until(async () => await page.isHidden('#file-progress') && await page.isVisible('#preview'), 'thử lại khi chưa có mạng', 30000);
+  assert(await page.isVisible('#audio-preview'), 'bản ghi vẫn còn');
+  served.offline = false;
+  await page.tap('#btn-asr-download');
+  await until(() => page.isHidden('#asr-box'), 'tải lại được', 15000);
+  await page.tap('#btn-process');
+  await waitResult(page, TONES_TITLE);
+  eq(flat(await page.inputValue('#edit-transcript')), TONES.join(' '), 'văn bản từ bản ghi');
+  assert(await page.isVisible('#result-audio'), 'lưu âm thanh');
+}, { allow: /ERR_EMPTY_RESPONSE|ERR_CONNECTION|Failed to load resource/ });
+
+step('iphone-huy: hủy khi đang tải hoặc đang nhận dạng, bấm "Cuộc họp mới" khi đang nhận dạng nốt: dừng hẳn, không sinh cuộc họp', async (ctx) => {
+  const page = ctx.page = await openIphone();
+  await micPlays(page, 'speech.mp3');
+  await loadIphone(page);
+  // giữ mô hình ở trạng thái đang tải
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  await page.context().route('**/asr/model/encoder.onnx*', async (route) => { await gate; await route.continue(); });
+  await page.setInputFiles('#audio-file', { name: 'Recording 3.mp3', mimeType: 'audio/mpeg', buffer: recording('speech.mp3') });
+  await until(async () => /Đang tải bộ nhận dạng tiếng Việt \(chỉ lần đầu\)… \d+%/.test(await page.textContent('#file-progress-text')), 'tiến trình tải');
+  await page.tap('#btn-file-cancel');
+  await until(async () => /Đã hủy/.test(await recState(page)), 'hủy được khi đang tải');
+  assert(await page.isHidden('#file-progress') && await page.isEnabled('#btn-record'), 'giao diện trở lại như cũ');
+  eq(await page.textContent('#btn-asr-download'), '⬇ Tải bộ nhận dạng tiếng Việt (15 MB)', 'hủy thì cũng thôi tải');
+  // ghi khi mô hình chưa tải xong: báo đang tải; dừng thì chờ; bấm "Cuộc họp mới" thì bỏ
+  await page.tap('#btn-record');
+  await until(async () => /Đang ghi\. Bộ nhận dạng đang được tải/.test(await recState(page)), 'báo đang tải khi ghi');
+  await page.waitForTimeout(1500);
+  await page.tap('#btn-stop');
+  await until(async () => /Đang nhận dạng nốt/.test(await recState(page)), 'chờ nhận dạng nốt');
+  await page.tap('#btn-record');
+  assert(/nhận dạng nốt bản ghi vừa dừng/.test(await page.textContent('#toast')), 'bấm ghi lúc đang chờ thì nói rõ');
+  await page.tap('#btn-new-meeting');
+  release();
+  await until(async () => (await recState(page)) !== '' && !/Đang nhận dạng nốt/.test(await recState(page)), 'thôi chờ');
+  await page.waitForTimeout(1200);
+  assert(await page.isHidden('#preview') && await page.isHidden('#live-transcript'), 'bỏ hẳn bản ghi');
+  eq(await page.locator('#meeting-list li .title').count(), 0, 'không sinh cuộc họp nào');
+  // sau đó dùng lại bình thường
+  await page.setInputFiles('#audio-file', { name: 'Recording 3.mp3', mimeType: 'audio/mpeg', buffer: recording('speech.mp3') });
+  await waitResult(page, TONES_TITLE);
+  eq(flat(await page.inputValue('#edit-transcript')), TONES.join(' '), 'dùng lại được sau khi hủy');
+});
+
+step('pwa-chuyen-sang-may: máy khác: dịch vụ nhận dạng của trình duyệt bị từ chối thì tự chuyển sang bộ nhận dạng trong trang', async (ctx) => {
+  served.offline = false;
+  const page = ctx.page = await open(null, PHONE, { userAgent: ANDROID_UA });       // Chrome trên Android: nói bằng Web Speech
+  await micPlays(page, 'speech.mp3');
+  await page.goto(PWA);
+  await page.waitForSelector('#btn-new-meeting');
+  await until(() => page.evaluate(() => document.querySelector('#badge-whisper').textContent === 'Giọng nói: nhận dạng trực tiếp'), 'mặc định dùng dịch vụ của trình duyệt');
+  assert(await page.isVisible('#file-pick'), 'nhập được file ghi âm có sẵn trên Android');
+  await page.tap('#btn-record');
+  await until(() => page.evaluate(() => !!window.__sr.active), 'Web Speech chạy');
+  eq(await page.evaluate(() => window.__mic.tracks.length), 0, 'chưa mở micro lần hai');
+  await page.evaluate(() => window.__srError('service-not-allowed'));
+  await until(async () => (await page.evaluate(() => window.__mic.tracks.length)) === 1, 'tự mở micro cho bộ nhận dạng trong trang');
+  await until(async () => (await page.textContent('#live-transcript')).includes(TONES[0]), 'có chữ mà không phải bấm lại', 25000);
+  await page.tap('#btn-stop');
+  await until(() => page.evaluate(() => document.querySelector('#tab-result').classList.contains('active') && !document.querySelector('#result-body').hidden), 'ra kết quả', 15000);
+  assert(flat(await page.inputValue('#edit-transcript')).startsWith(TONES[0]), 'văn bản đúng');
+  eq(await page.evaluate(() => window.__mic.tracks.map((t) => t.readyState)), ['ended'], 'tắt micro');
+  await page.click('.tab[data-tab="record"]');
+  assert(/ngay trên máy này/.test(await page.textContent('#stt-line')), 'từ giờ dùng luôn bộ nhận dạng trong trang');
+});
+
+step('iphone-cu: iOS cũ không chạy được bộ nhận dạng thì nói rõ cần cập nhật, vẫn tóm tắt được văn bản dán vào', async (ctx) => {
+  const page = ctx.page = await openIphone();
+  await page.addInitScript(() => { WebAssembly.validate = () => false; });
+  await page.goto(PWA);
+  await page.waitForSelector('#btn-new-meeting');
+  await until(() => page.evaluate(() => document.querySelector('#badge-whisper').textContent === 'Giọng nói: cần iOS 16.4 trở lên'), 'huy hiệu');
+  assert(/cập nhật lên iOS 16\.4/.test(await page.textContent('#stt-line')), 'chỉ cách khắc phục');
+  await until(() => page.isHidden('#file-pick'), 'không mời nhập file khi không đọc được');
+  assert(await page.isHidden('#asr-box'), 'không mời tải');
+  await analyzeText(page, 'Dán văn bản');
+  await waitResult(page, 'Dán văn bản');
 });
 
 step('di-dong-www: máy chủ AI là tùy chọn, nhập địa chỉ thì chạy chéo origin, bỏ đi thì về độc lập', async (ctx) => {
@@ -1739,18 +1971,38 @@ step('speech-native: plugin của app được ưu tiên, không dùng được 
 async function waitHttp(url, child) {
   await until(async () => { if (child.exitCode !== null) throw new Error('máy chủ thử đã thoát'); return (await fetch(url)).ok; }, `máy chủ ${url} sẵn sàng`, 30000);
 }
+/* Mô hình thử thay cho mô hình tiếng Việt thật (nặng hàng chục MB) của bộ nhận dạng trong trang. */
+function toyModel(rel) {
+  if (rel === '/asr/model.json') return path.join(ASR_FIXTURE, 'model.json');
+  return rel.startsWith('/asr/model/') ? path.join(ASR_FIXTURE, path.basename(rel)) : null;
+}
+const served = { offline: false, log: [] };       // các lần tải tệp nặng của bộ nhận dạng: {rel, range}
 function serveStatic(dir, base) {
   const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-    '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
+    '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm' };
   const prefix = base || '/';
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
       let rel = decodeURIComponent(req.url.split('?')[0]);
       if (!rel.startsWith(prefix)) { res.writeHead(404); res.end('not found'); return; }
       rel = '/' + rel.slice(prefix.length);
-      const file = path.join(dir, rel === '/' ? 'index.html' : rel);
-      if (!file.startsWith(dir) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); res.end('not found'); return; }
-      res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' });
+      const file = toyModel(rel) || path.join(dir, rel === '/' ? 'index.html' : rel);
+      if (!(file.startsWith(dir) || file.startsWith(ASR_FIXTURE)) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); res.end('not found'); return; }
+      const type = types[path.extname(file)] || 'application/octet-stream';
+      if (/^\/asr\/(model\/|ort\/.*\.wasm$)/.test(rel)) {
+        served.log.push({ rel, range: req.headers.range || '' });
+        if (served.offline) { req.socket.destroy(); return; }
+      }
+      // GitHub Pages trả được từng khúc của file
+      const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || '');
+      if (range) {
+        const size = fs.statSync(file).size;
+        const from = Number(range[1]), to = Math.min(size - 1, Number(range[2]));
+        res.writeHead(206, { 'Content-Type': type, 'Content-Range': `bytes ${from}-${to}/${size}`, 'Content-Length': to - from + 1 });
+        fs.createReadStream(file, { start: from, end: to }).pipe(res);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': type });
       fs.createReadStream(file).pipe(res);
     });
     srv.listen(0, '127.0.0.1', () => resolve(srv));
@@ -1758,7 +2010,8 @@ function serveStatic(dir, base) {
 }
 
 (async () => {
-  const selected = steps.filter((s) => !GREP || s.name.includes(GREP));
+  if (!(SHARD >= 1 && SHARD <= SHARDS)) { console.error('--shard phải có dạng i/n, ví dụ 1/4'); process.exit(2); }
+  const selected = steps.filter((s) => !GREP || s.name.includes(GREP)).filter((_, i) => i % SHARDS === SHARD - 1);
   if (!selected.length) { console.error(`Bộ lọc "${GREP}" không khớp bước nào. Các bước: ${steps.map((s) => s.name.split(':')[0]).join(', ')}`); process.exit(2); }
   fs.mkdirSync(OUT, { recursive: true });
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm2m-e2e-data-'));
@@ -1770,12 +2023,13 @@ function serveStatic(dir, base) {
   });
   let failed = 0;
   const skipped = [];
-  let www, pwa, pwaDir;
+  let www, wwwDir, pwa, pwaDir;
   try {
     API = `http://127.0.0.1:${port}`;
     await waitHttp(`${API}/api/health`, server);
-    execFileSync('node', [path.join(ROOT, 'mobile', 'build-web.js')], { stdio: 'ignore' });
-    www = await serveStatic(path.join(ROOT, 'mobile', 'www'));
+    wwwDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm2m-e2e-www-'));
+    execFileSync('node', [path.join(ROOT, 'mobile', 'build-web.js'), '--out', wwwDir], { stdio: 'ignore' });
+    www = await serveStatic(wwwDir);
     WWW = `http://localhost:${www.address().port}`;   // khác origin với API (127.0.0.1)
     // bản cài PWA dựng mới (không dùng docs/ có thể đã cũ), ở thư mục con như trên GitHub Pages
     pwaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm2m-e2e-pwa-'));
@@ -1814,10 +2068,10 @@ function serveStatic(dir, base) {
     if (browser) await browser.close().catch(() => {});
     if (www) www.close();
     if (pwa) pwa.close();
-    if (pwaDir) fs.rmSync(pwaDir, { recursive: true, force: true });
+    for (const dir of [wwwDir, pwaDir]) if (dir) fs.rmSync(dir, { recursive: true, force: true });
     server.kill('SIGTERM');
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
-  console.log(`\nE2E: ${selected.length - failed - skipped.length}/${selected.length} bước đạt${skipped.length ? `, ${skipped.length} bước BỎ QUA (${skipped.join('; ')})` : ''}${GREP ? ` (lọc "${GREP}")` : ''}. Ảnh chụp: ${OUT}`);
+  console.log(`\nE2E: ${selected.length - failed - skipped.length}/${selected.length} bước đạt${skipped.length ? `, ${skipped.length} bước BỎ QUA (${skipped.join('; ')})` : ''}${GREP ? ` (lọc "${GREP}")` : ''}${SHARDS > 1 ? ` (phần ${SHARD}/${SHARDS})` : ''}. Ảnh chụp: ${OUT}`);
   process.exit(failed ? 1 : 0);
 })();

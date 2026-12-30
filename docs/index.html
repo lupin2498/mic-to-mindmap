@@ -98,6 +98,11 @@
           </div>
 
           <p class="stt-line" id="stt-line"></p>
+          <div class="asr-box" id="asr-box" hidden>
+            <button class="btn small" id="btn-asr-download"></button>
+            <div class="progress-track" id="asr-track" aria-hidden="true" hidden><div class="progress-fill" id="asr-bar"></div></div>
+            <span class="muted small" id="asr-text" role="status"></span>
+          </div>
           <label class="checkbox" id="live-captions-row">
             <input type="checkbox" id="live-captions">
             <span>Chuyển lời nói thành văn bản ngay khi nói
@@ -286,6 +291,8 @@
   <script>window.M2M_MOBILE = true; window.M2M_PWA = true;</script>
   <script src="./engine-data.js"></script>
   <script src="./engine.js"></script>
+  <script src="./asr/audio-file.js"></script>
+  <script src="./asr/asr.js"></script>
   <script src="./speech.js"></script>
   <script src="./local.js"></script>
   <script src="./mindmap.js"></script>

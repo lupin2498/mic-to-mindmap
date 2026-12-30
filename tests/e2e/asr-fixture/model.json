@@ -1,0 +1,32 @@
+{
+  "id": "test-tones",
+  "language": "vi",
+  "contextSize": 2,
+  "files": {
+    "runtime": {
+      "url": "ort/ort-wasm-simd-threaded.wasm",
+      "bytes": 14848852,
+      "sha256": "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d"
+    },
+    "encoder": {
+      "url": "model/encoder.onnx",
+      "bytes": 25524,
+      "sha256": "bdb2b7c2288d17636560193d252c8d0f82c19112c82b85eeb7805000ab14dc19"
+    },
+    "decoder": {
+      "url": "model/decoder.onnx",
+      "bytes": 12806,
+      "sha256": "ee1d545e8cb3cc46ea7adf292463a79a255bdb9851d3d7220d451965deb611e5"
+    },
+    "joiner": {
+      "url": "model/joiner.onnx",
+      "bytes": 196,
+      "sha256": "fa03cf8d2a54546993b22340106d139da19295f8f0f09bf0e1ee94b39f4a8fe0"
+    },
+    "tokens": {
+      "url": "model/tokens.txt",
+      "bytes": 662,
+      "sha256": "78a84ac18264a4226112e7054f133ecb37bd51282a5a982299ac4acac638ac15"
+    }
+  }
+}

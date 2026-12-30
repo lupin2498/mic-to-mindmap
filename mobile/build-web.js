@@ -1,11 +1,14 @@
 /* Dựng giao diện web trong app/static thành bản chạy độc lập (không cần máy chủ):
-     node build-web.js                 -> mobile/www, cho ứng dụng di động (Capacitor)
+     node build-web.js                 -> mobile/www, cho ứng dụng di động (Capacitor); --out <thư mục> để dựng ra chỗ khác
      node build-web.js --pwa <thư mục>  -> bản cài PWA (mặc định ../docs, nơi GitHub Pages phục vụ)
    - Chuyển đường dẫn /static/... thành tương đối, để chạy được ở gốc (Capacitor) lẫn ở thư mục con (GitHub Pages).
    - Chèn cờ window.M2M_MOBILE trước mọi script: app.js chạy ĐỘC LẬP (nhận dạng giọng nói, tóm tắt, vẽ sơ đồ tư duy
      và lưu dữ liệu ngay trên máy), máy chủ AI chỉ là tùy chọn.
    - Bản PWA có thêm cờ window.M2M_PWA và service worker (sw.js) lưu sẵn toàn bộ ứng dụng để mở được khi không có mạng.
-     Ứng dụng Capacitor không có sw.js: ở đó tệp đã nằm sẵn trong gói cài, bộ nhớ đệm chỉ làm chậm việc cập nhật. */
+     Ứng dụng Capacitor không có sw.js: ở đó tệp đã nằm sẵn trong gói cài, bộ nhớ đệm chỉ làm chậm việc cập nhật.
+   - Thư mục asr/ (bộ nhận dạng giọng nói chạy ngay trong trang) chỉ có ở bản PWA: ứng dụng Capacitor dùng bộ nhận dạng
+     của Android/iOS qua plugin. Các tệp nặng của nó (mô hình, onnxruntime) không nằm trong phần service worker lưu sẵn:
+     máy nào cần thì asr-worker.js tải về một lần rồi tự lưu. */
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -15,9 +18,12 @@ const SRC = path.resolve(process.env.M2M_STATIC_DIR || path.join(__dirname, '..'
 const args = process.argv.slice(2);
 const pwaAt = args.indexOf('--pwa');
 const PWA = pwaAt >= 0;
+const outAt = args.indexOf('--out');
+// tệp nặng của bộ nhận dạng trong trang: asr-worker.js tự tải và tự lưu
+const HEAVY = /^asr\/(model\/|ort\/.*\.wasm$)/;
 const OUT = PWA
   ? path.resolve(args[pwaAt + 1] && !args[pwaAt + 1].startsWith('--') ? args[pwaAt + 1] : path.join(__dirname, '..', 'docs'))
-  : path.resolve(__dirname, 'www');
+  : path.resolve(outAt >= 0 && args[outAt + 1] ? args[outAt + 1] : path.join(__dirname, 'www'));
 
 function copyDir(from, to) {
   fs.mkdirSync(to, { recursive: true });
@@ -47,6 +53,10 @@ copyDir(SRC, OUT);
 // index.html: đường dẫn tương đối + cờ chạy độc lập
 const indexPath = path.join(OUT, 'index.html');
 let html = fs.readFileSync(indexPath, 'utf8');
+if (!PWA) {
+  fs.rmSync(path.join(OUT, 'asr'), { recursive: true, force: true });
+  html = html.replace(/ *<script src="\/static\/asr\/[^"]+"><\/script>\n/g, '');
+}
 html = html.replace(/(href|src)="\/static\//g, '$1="./');
 const first = html.indexOf('<script src="./');
 if (first < 0) throw new Error('index.html không còn thẻ <script src="/static/...">: không biết chèn cờ M2M_MOBILE vào đâu');
@@ -74,7 +84,7 @@ if (PWA) {
     hash.update(fs.readFileSync(path.join(OUT, name)));
   }
   const version = hash.digest('hex').slice(0, 12);
-  const precache = ['./', ...files];
+  const precache = ['./', ...files.filter((name) => !HEAVY.test(name))];
   fs.writeFileSync(path.join(OUT, 'sw.js'), `/* Service worker của bản cài PWA Mic to Mindmap (tạo bởi mobile/build-web.js --pwa, đừng sửa tay).
    Lưu sẵn toàn bộ ứng dụng khi cài, nên mở được và dùng được khi không có mạng. Mỗi bản dựng có VERSION riêng: lần mở
    ứng dụng có mạng sau đó trình duyệt thấy sw.js đổi, tải bản mới về, xóa bản cũ. */
@@ -82,6 +92,7 @@ const VERSION = '${version}';
 const CACHE = 'm2m-' + VERSION;
 const FILES = ${JSON.stringify(precache, null, 2)};
 const SCOPE = new URL('./', self.location).pathname;
+const HEAVY = ${HEAVY};
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE)
@@ -101,6 +112,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   // máy chủ AI (nếu người dùng nối) và mọi địa chỉ khác: đi thẳng ra mạng
   if (url.origin !== self.location.origin || !url.pathname.startsWith(SCOPE)) return;
+  // mô hình nhận dạng giọng nói: asr-worker.js tự tải và tự lưu
+  if (HEAVY.test(url.pathname.slice(SCOPE.length))) return;
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     // trang chính và tệp của ứng dụng luôn lấy từ bản đã lưu, để giao diện và mã cùng một phiên bản

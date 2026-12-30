@@ -92,7 +92,14 @@ def test_pwa_build_is_standalone_offline_and_relative(node, tmp_path):
     version = re.search(r"const VERSION = '([0-9a-f]{12})';", sw).group(1)
     precache = json.loads(re.search(r"const FILES = (\[.*?\]);", sw, re.S).group(1))
     shipped = sorted(name for name in files_of(out) if name not in ("sw.js", ".nojekyll"))
-    assert precache == ["./"] + shipped, "service worker phải lưu sẵn mọi tệp của ứng dụng (và chỉ những tệp đó)"
+    # bộ nhận dạng trong trang: phần nặng (mô hình, onnxruntime) chỉ máy nào cần mới tải, do asr-worker.js tự lưu
+    heavy = [name for name in shipped if re.match(r"asr/(model/|ort/.*\.wasm$)", name)]
+    assert "asr/ort/ort-wasm-simd-threaded.wasm" in heavy and "asr/model.json" not in heavy
+    assert precache == ["./"] + [name for name in shipped if name not in heavy], \
+        "service worker phải lưu sẵn mọi tệp của ứng dụng (và chỉ những tệp đó)"
+    assert sum((out / name).stat().st_size for name in precache[1:]) < 600_000, "phần tải ngay khi mở lần đầu phải nhẹ"
+    assert "key.startsWith('m2m-')" in sw and "const CACHE_PREFIX = 'm2masr-';" in (out / "asr" / "asr-worker.js").read_text(encoding="utf-8"), \
+        "cập nhật ứng dụng không được xóa mô hình đã tải"
     # dựng lại y nguyên: cùng phiên bản; đổi nội dung: phiên bản khác (trình duyệt mới tải bản mới về)
     again = build_pwa(node, tmp_path / "again")
     assert re.search(r"const VERSION = '([0-9a-f]{12})';", (again / "sw.js").read_text(encoding="utf-8")).group(1) == version
@@ -121,6 +128,8 @@ def test_capacitor_app_has_no_service_worker(node):
     www = ROOT / "mobile" / "www"
     html = (www / "index.html").read_text(encoding="utf-8")
     assert "window.M2M_MOBILE = true;" in html and "M2M_PWA" not in html
+    # Android và iOS đã có bộ nhận dạng của máy qua plugin: không gói kèm bộ nhận dạng trong trang (nặng hàng chục MB)
+    assert not (www / "asr").exists() and "asr/" not in html
     assert not (www / "sw.js").exists(), "ứng dụng Capacitor không dùng service worker (làm chậm cập nhật)"
     assert (www / "icons" / "icon-512.png").is_file() and json.loads((www / "manifest.json").read_text(encoding="utf-8"))["start_url"] == "./"
     app_js = (STATIC / "app.js").read_text(encoding="utf-8")
