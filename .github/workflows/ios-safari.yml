@@ -1,0 +1,36 @@
+name: iOS Safari (iPhone giả lập)
+
+# Bộ nhận dạng giọng nói chạy trong trang (bản PWA) trên Safari thật của iOS: nhập bản ghi âm m4a và ghi trực tiếp.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "app/static/asr/**"
+      - "app/static/speech.js"
+      - "tests/ios/**"
+      - ".github/workflows/ios-safari.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  safari:
+    name: Nhập file và ghi âm trên iPhone giả lập
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo safaridriver --enable
+      - name: Chạy trên iOS cũ nhất và mới nhất có sẵn
+        env:
+          OUT: ${{ runner.temp }}/ios-safari
+        run: node tests/ios/run.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-safari
+          path: ${{ runner.temp }}/ios-safari

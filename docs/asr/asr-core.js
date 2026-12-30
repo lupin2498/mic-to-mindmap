@@ -348,13 +348,22 @@
 
   /* Người nói còn ngập ngừng giữa câu, nhất là trước từ khó, nên chỉ nhìn quãng ngừng thì câu bị xé vụn. Quãng ngừng cần
      có để coi là hết câu (giây giữa đầu hai từ liền nhau, đã gồm độ dài của từ trước) còn tùy: câu mới có vài từ thì
-     phải ngừng lâu, câu đã dài thì ngừng ngắn cũng được; đang dở ở từ nối ("của", "là", "để"...) hoặc từ sau là từ nối
-     thì chưa phải hết câu; người nói chậm thì mọi quãng đều dài ra. */
+     phải ngừng lâu, câu đã dài thì ngừng ngắn cũng được; đang dở ở từ nối ("của", "là", "để"...) hoặc từ sau là từ
+     không mấy khi mở đầu câu ("lên", "được", "này"...) thì chưa phải hết câu; vừa nói "ạ", "nhé" thì gần như chắc là hết;
+     người nói chậm thì mọi quãng đều dài ra. Các danh sách từ chọn theo số lần mở đầu/kết thúc câu trong văn bản thật. */
   const GAP_BY_WORDS = [[5, 1.8], [8, 1.2], [20, 1], [35, 0.8], [50, 0.55], [Infinity, 0.35]];
-  const UNFINISHED = new Set(('và với của là thì mà để vì nên nếu khi do bởi tại từ về cho trong ngoài trên dưới bằng theo như hoặc hay '
-    + 'rằng các những một mỗi mọi từng cái con chiếc bị được đã đang sẽ cần phải muốn có không chưa chỉ rất hơn quá cũng vẫn còn đều '
-    + 'ngày tháng năm quý lúc thứ khoảng gần trước sau giữa đến tới anh chị em ông bà cô chú bạn ở ừ ờ à ừm thứ').split(' '));
-  const CONTINUES = new Set('và với của là thì mà để cho về trong bằng như hoặc hay được bị sẽ đã đang tại từ đến tới theo'.split(' '));
+  const list = (text) => new Set(text.split(' '));
+  const AFTER = [                  // từ trước quãng ngừng -> cộng thêm (giây)
+    [list('và với của là thì mà để vì nên nếu khi do bởi tại từ cho trong bằng theo như hoặc rằng các những một mỗi mọi từng cái con chiếc '
+      + 'bị được đã đang sẽ cần phải muốn không chưa rất cũng vẫn đều nhưng sự cuộc việc phần ngày tháng năm quý lúc thứ khoảng gần ở ừ ờ à ừm'), 1],
+    [list('về có chỉ trên dưới ngoài quá hơn còn trước sau giữa đến tới anh chị em ông bà cô chú bạn cách'), 0.5],
+  ];
+  const BEFORE = [                 // từ sau quãng ngừng -> cộng thêm (giây)
+    [list('của là được bị hơn nhất này kia ấy nữa hoặc lại rằng nhau cũng lên xuống ra đều bởi thì thứ'), 1.2],
+    [list('và với mà để cho như nên nơi vì về trong bằng hay sẽ đã đang tại từ đến tới theo qua vào cùng vẫn rất lớn mới do khi trên'), 0.5],
+  ];
+  const CLOSING = list('ạ nhé nha nhỉ nhá');
+  const extra = (table, word) => { const row = table.find((item) => item[0].has(word)); return row ? row[1] : 0; };
   const USUAL_GAP = 0.28;          // nhịp nói thường: giây giữa đầu hai từ
   const MAX_WORDS = 60;            // nói đều đều không nghỉ: tới đây thì chốt, dù ở đâu
   class Sentences {
@@ -368,7 +377,8 @@
       if (count >= MAX_WORDS) return 0;
       const last = this.words[count - 1].text;
       let seconds = GAP_BY_WORDS.find((row) => count < row[0])[1];
-      if (count < 35) seconds += (UNFINISHED.has(last) ? 0.8 : 0) + (CONTINUES.has(next) ? 0.5 : 0);
+      if (CLOSING.has(last)) seconds *= 0.5;
+      else if (count < 35) seconds += extra(AFTER, last) + extra(BEFORE, next);
       const sorted = this.gaps.slice().sort((x, y) => x - y);
       const pace = sorted.length >= 10 ? sorted[sorted.length >> 1] / USUAL_GAP : 1;
       return seconds * Math.min(1.8, Math.max(0.8, pace));

@@ -1614,6 +1614,7 @@ const flat = (text) => text.split(/\s+/).join(' ').trim();
 /* iPhone, ứng dụng ở màn hình chính: webkitSpeechRecognition có đó nhưng gọi là bị từ chối. Mở bản PWA mới tinh. */
 async function openIphone(extra) {
   served.offline = false;
+  served.real = false;
   served.log.length = 0;
   const page = await open(null, PHONE, Object.assign({ userAgent: IPHONE_UA }, extra || {}));
   await page.addInitScript(() => { if (window.__sr) window.__sr.failStart = true; });
@@ -1802,6 +1803,19 @@ step('pwa-chuyen-sang-may: máy khác: dịch vụ nhận dạng của trình du
   assert(/ngay trên máy này/.test(await page.textContent('#stt-line')), 'từ giờ dùng luôn bộ nhận dạng trong trang');
 });
 
+step('iphone-mo-hinh-that: mô hình đi kèm ứng dụng nghe đúng giọng người thật, chia đúng câu', async (ctx) => {
+  const page = ctx.page = await openIphone();
+  served.real = true;
+  try {
+    await loadIphone(page);
+    await until(async () => /tiếng Việt \(88 MB/.test(await page.textContent('#stt-line')), 'báo trước dung lượng cần tải');
+    await page.setInputFiles('#audio-file', { name: 'vi-doc.mp3', mimeType: 'audio/mpeg', buffer: fs.readFileSync(path.join(__dirname, '..', 'audio', 'vi-doc.mp3')) });
+    await waitResult(page, 'vi-doc');
+    eq(flat(await page.inputValue('#edit-transcript')), 'Những trường hợp mắc bệnh đầu tiên mùa này được cho là xuất hiện vào cuối tháng bảy. '
+      + 'Kết quả phân tích đồ thị sẽ được đăng lên một trang web công cộng.', 'văn bản (nội dung ghi ở tests/audio/README.md)');
+  } finally { served.real = false; }
+});
+
 step('iphone-cu: iOS cũ không chạy được bộ nhận dạng thì nói rõ cần cập nhật, vẫn tóm tắt được văn bản dán vào', async (ctx) => {
   const page = ctx.page = await openIphone();
   await page.addInitScript(() => { WebAssembly.validate = () => false; });
@@ -1973,10 +1987,11 @@ async function waitHttp(url, child) {
 }
 /* Mô hình thử thay cho mô hình tiếng Việt thật (nặng hàng chục MB) của bộ nhận dạng trong trang. */
 function toyModel(rel) {
+  if (served.real) return null;
   if (rel === '/asr/model.json') return path.join(ASR_FIXTURE, 'model.json');
   return rel.startsWith('/asr/model/') ? path.join(ASR_FIXTURE, path.basename(rel)) : null;
 }
-const served = { offline: false, log: [] };       // các lần tải tệp nặng của bộ nhận dạng: {rel, range}
+const served = { offline: false, real: false, log: [] };   // real: dùng mô hình đi kèm ứng dụng; log: các lần tải tệp nặng của bộ nhận dạng {rel, range}
 function serveStatic(dir, base) {
   const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
     '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm' };
