@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs');
 const { spawn } = require('child_process');
-const core = require((process.env.M2M_APP || __dirname + '/../../..') + '/app/static/asr/asr-core.js');
+const core = require((process.env.M2M_THU || __dirname + '/../../..') + '/app/static/asr/asr-core.js');
 
 class Meter extends core.Segmenter {
   constructor() { super(); this.runs = []; this.at = 0; this.begin = -1; }

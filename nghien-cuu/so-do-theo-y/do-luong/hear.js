@@ -1,10 +1,10 @@
 /* Cho bộ nhận dạng của app (asr-core.js + mô hình tiếng Việt đang dùng, chạy bằng WASM như trên điện thoại) nghe một file.
-   node hear.js <file âm thanh> <out.json>   -> {segments: [{start, n, pause, words: [{text, start}]}]} */
+   node hear.js <file âm thanh> <out.json>   -> {segments: [{start, n, pause, rests, words: [{text, start}]}]} (từ chưa qua settleWords) */
 'use strict';
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const S = (process.env.M2M_LAB || __dirname + '/du-lieu').replace(/\/$/, '') + '/';
-const core = require((process.env.M2M_APP || __dirname + '/../../..') + '/app/static/asr/asr-core.js');
+const core = require((process.env.M2M_THU || __dirname + '/../../..') + '/app/static/asr/asr-core.js');
 const ort = require(S + 'npm/ort/package/dist/ort.wasm.min.js');
 const M = S + 'model-vi/';
 (async () => {
@@ -38,7 +38,7 @@ const M = S + 'model-vi/';
       }, { contextSize: 2, unk: tokenizer.unk });
       words = tokenizer.words(tokens);
     }
-    segments.push({ start: item.start, n: item.samples.length, pause: item.pause, words });
+    segments.push({ start: item.start, n: item.samples.length, pause: item.pause, rests: item.rests, words });
   }
   fs.writeFileSync(outFile, JSON.stringify({ seconds: samples.length / 16000, segments }));
   console.log(outFile, (samples.length / 16000).toFixed(0) + 's', 'mat', ((Date.now() - begun) / 1000).toFixed(0) + 's', segments.length, 'doan');
