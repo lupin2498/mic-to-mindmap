@@ -236,7 +236,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if duration_sec and math.isfinite(duration_sec) and 0 < duration_sec < MAX_DURATION_SEC:
             fields["duration_sec"] = float(duration_sec)
         if live_transcript and live_transcript.strip():
-            fields["transcript"] = nfc(live_transcript).strip()
+            # form multipart đổi mọi dấu xuống dòng thành \r\n; để nguyên thì lần lưu sau bị tưởng là người dùng đã sửa
+            fields["transcript"] = nfc(live_transcript).replace("\r\n", "\n").strip()
             fields["transcript_source"] = transcript_source if transcript_source in DRAFT_SOURCES else "browser"
         db.update_meeting(meeting_id, **fields)
         if db.get_meeting(meeting_id) is None:

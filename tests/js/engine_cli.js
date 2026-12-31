@@ -13,6 +13,14 @@ function run(c) {
     case 'title': return engine.titleFor(c.text, c.language);
     case 'keywords': return engine.extractKeywords(c.text, c.limit, c.language);
     case 'sentences': return engine.splitSentences(c.text);
+    case 'gaps': return engine.splitSentencesWithGaps(c.text);
+    case 'join': return engine.joinUtterances(c.items, c.glue);
+    case 'digits': return engine.digitsForWords(c.text);
+    case 'name': return engine.announcedName(c.text);
+    case 'cues': return engine.topicCuesOf(c.text);
+    case 'tidy': return engine.tidySpoken(c.text);
+    case 'cut': return engine.naturalCut(c.text, c.limit);
+    case 'outline': return engine.outlineOf(c.text, c.title, c.language, c.at_least, c.at_most);
     case 'tokens': return engine.tokenize(c.text);
     case 'segment': return engine.segment(engine.tokenize(c.text));
     case 'clean': return engine.cleanSentence(c.text);

@@ -23,6 +23,8 @@ ABBREVIATIONS = set(DATA["abbreviations"])
 HONORIFICS = set(DATA["honorifics"])
 PHRASE_EDGE_STOP = set(DATA["phrase_edge_stop"])
 COMPOUNDS = set(DATA["vi_lexicon"]) | set(DATA["vi_stop_phrases"])
+# thêm các cặp âm tiết hay đi liền nhau, học từ văn bản: chỉ để không cắt ở giữa, không dùng để tách từ khóa
+PAIRS = COMPOUNDS | set(DATA["vi_pairs"])
 # cụm thời hạn ("trước thứ năm tuần sau", "cuối tuần này"): dùng chung với heuristic.find_due
 DUE_RE = re.compile("|".join("(?:" + pattern + ")" for pattern in DATA["due_patterns"]))
 
@@ -92,6 +94,11 @@ def strip_punct(word: str) -> str:
     return word[start:end]
 
 
+def is_number(word: str) -> bool:
+    """Viết toàn bằng chữ số 0-9 (str.isdigit() còn nhận cả "²", JavaScript thì không)."""
+    return word.isascii() and word.isdigit()
+
+
 def tokenize_cased(text: str) -> list[str]:
     return [m.group(0).replace("’", "'") for m in _WORD_RE.finditer(nfc(text))]
 
@@ -122,6 +129,135 @@ def truncate(text: str, max_chars: int = 80) -> str:
 
 def round_half_up(value: float) -> int:
     return int(math.floor(value + 0.5))
+
+
+# ---------------------------------------------- số đọc bằng chữ -> chữ số
+_ONES = {"không": 0, "một": 1, "mốt": 1, "hai": 2, "ba": 3, "bốn": 4, "tư": 4, "năm": 5, "lăm": 5, "nhăm": 5, "sáu": 6, "bảy": 7,
+         "bẩy": 7, "tám": 8, "chín": 9}
+_POINTS = {"phẩy", "phảy", "chấm"}
+_THOUSANDS = {"nghìn", "ngàn"}
+_SCALES = {"mười", "mươi", "trăm", "nghìn", "ngàn", "triệu", "tỷ", "tỉ"}
+_COUNTED = {"quý", "tháng", "câu", "phần", "thứ", "số", "lớp", "bài", "trang", "chương", "mục", "ngày"}
+
+
+def _below_hundred(low: list[str], i: int) -> tuple[int, int]:
+    """(giá trị, số từ) của số 10-99 bắt đầu tại i; không phải thì (-1, 0)."""
+    n = len(low)
+    if i >= n:
+        return -1, 0
+    if low[i] == "mười":
+        if i + 1 < n and low[i + 1] in _ONES and low[i + 1] not in ("không", "mốt", "tư"):
+            if low[i + 1] == "năm" or (i + 2 < n and low[i + 2] == "mươi"):
+                return 10, 1        # "mười năm": mười năm trời, không phải 15
+            return 10 + _ONES[low[i + 1]], 2
+        return 10, 1
+    if low[i] in _ONES and 2 <= _ONES[low[i]] and low[i] not in ("mốt", "lăm", "nhăm", "tư"):
+        tens = _ONES[low[i]] * 10
+        if i + 1 < n and low[i + 1] in ("mươi", "mười"):
+            if i + 2 < n and low[i + 2] in _ONES and low[i + 2] not in ("không", "năm"):
+                return tens + _ONES[low[i + 2]], 3
+            return tens, 2
+        if i + 1 < n and low[i + 1] in ("mốt", "tư", "lăm", "nhăm"):
+            return tens + _ONES[low[i + 1]], 2
+    return -1, 0
+
+
+def _below_thousand(low: list[str], i: int) -> tuple[int, int]:
+    n = len(low)
+    if i + 1 < n and low[i] in _ONES and low[i + 1] == "trăm":
+        value = _ONES[low[i]] * 100
+        j = i + 2
+        if j + 1 < n and low[j] in ("linh", "lẻ") and low[j + 1] in _ONES:
+            return value + _ONES[low[j + 1]], 4
+        rest, size = _below_hundred(low, j)
+        if size > 0:
+            return value + rest, 2 + size
+        if j + 1 < n and low[j] in _ONES and low[j + 1] in _ONES and low[j + 1] != "năm":
+            return value + 10 * _ONES[low[j]] + _ONES[low[j + 1]], 4     # "không trăm hai hai"
+        return value, 2
+    return _below_hundred(low, i)
+
+
+def _spoken_number(low: list[str], i: int) -> tuple[str, int]:
+    """Số đọc bằng chữ bắt đầu tại i: (viết bằng chữ số, số từ). Chỉ nhận khi chắc chắn là số: có "mươi", "trăm", "phẩy", "phần trăm"
+    hoặc ít nhất ba chữ số đọc rời ("hai không hai hai"); "hai ba người", "năm nay" thì để nguyên."""
+    n = len(low)
+    value, size = _below_thousand(low, i)
+    if size > 0 and i + size < n and low[i + size] in _THOUSANDS:
+        rest, more = _below_thousand(low, i + size + 1)
+        if more > 0 and (rest >= 100 or low[i + size + 1] == "không"):
+            return str(value * 1000 + rest), size + 1 + more
+        return str(value), size     # "năm mươi nghìn" -> "50 nghìn"
+    if size == 0 and i + 1 < n and low[i] in _ONES and low[i + 1] in _THOUSANDS:
+        rest, more = _below_thousand(low, i + 2)
+        if more > 0 and (rest >= 100 or low[i + 2] == "không"):
+            return str(_ONES[low[i]] * 1000 + rest), 2 + more
+        return "", 0
+    text = str(value) if size > 0 else ""
+    if size == 0:
+        j = i
+        while j < n and low[j] in _ONES and low[j] not in ("mốt", "lăm", "nhăm") and j - i < 6:
+            j += 1
+        if j < n and j > i and (low[j] in _THOUSANDS or low[j] in ("trăm", "mươi", "triệu", "tỷ", "tỉ")):
+            j -= 1              # chữ số cuối thuộc về số đứng sau: "quý hai năm | hai nghìn..."
+        run = j - i
+        # "năm hai không hai hai": chữ "năm" là năm tháng; "quý một | hai không hai hai": "một" thuộc về "quý"
+        if run >= 4 and (low[i] == "năm" or (run >= 5 and i > 0 and low[i - 1] in _COUNTED)):
+            return "", 0
+        if run == 3 and "năm" in low[i:j]:
+            return "", 0            # "quý một năm hai..."
+        follow = low[j] if j < n else ""
+        if run >= 3 or (run >= 1 and (follow in _POINTS and j + 1 < n and (low[j + 1] in _ONES or low[j + 1] == "mười")
+                                      or (follow == "phần" and j + 1 < n and low[j + 1] == "trăm"))):
+            if run == 2 and low[i] == "năm":
+                return "", 0
+            for k in range(i, j):
+                text += str(_ONES[low[k]])
+            size = run
+    if size == 0:
+        return "", 0
+    j = i + size
+    if j + 1 < n and low[j] in _POINTS and (low[j + 1] in _ONES or low[j + 1] == "mười"):
+        tail, more = _below_hundred(low, j + 1)
+        if more == 0:
+            k = j + 1
+            tail_text = ""
+            while k < n and low[k] in _ONES and k - j <= 3 and not (k > j + 1 and low[k] == "năm"):
+                tail_text += str(_ONES[low[k]])
+                k += 1
+            if k < n and low[k] == "năm" and tail_text == "0":
+                tail_text += "5"
+                k += 1
+            more = k - j - 1
+        else:
+            tail_text = str(tail)
+        text += "," + tail_text
+        j += 1 + more
+    if j + 1 < n and low[j] == "phần" and low[j + 1] == "trăm":
+        text += "%"
+        j += 2
+    return text, j - i
+
+
+def digits_for_words(text: str) -> str:
+    """"tăng sáu mươi mốt phẩy hai phần trăm" -> "tăng 61,2%", "quý một năm hai không hai hai" -> "quý một năm 2022"."""
+    words = ws_words(text)
+    low = [strip_punct(w).lower() for w in words]
+    out: list[str] = []
+    i = 0
+    while i < len(words):
+        number, size = _spoken_number(low, i) if low[i] in _ONES or low[i] == "mười" else ("", 0)
+        if size > 1:
+            last = words[i + size - 1]
+            keep = len(last)
+            while keep > 0 and last[keep - 1] in ",.;:!?":
+                keep -= 1
+            out.append(number + last[keep:])
+            i += size
+        else:
+            out.append(words[i])
+            i += 1
+    return " ".join(out)
 
 
 # ------------------------------------------------------------- khớp cụm từ
@@ -238,86 +374,296 @@ def segment_phrases(phrases: list[str]) -> dict[str, list[list[str]]]:
 
 
 # ------------------------------------------------------------------ tách câu
-_MARKERS = build_index([m.split(" ") for m in DATA["discourse_markers"]])
+# lời dẫn sang ý mới
+def _phrases(key: str) -> dict[str, list[list[str]]]:
+    return build_index([phrase.split(" ") for phrase in DATA[key]])
 
 
-def due_overhang(bare: list[str], end: int) -> int:
-    """Cắt ngay trước bare[end] mà rơi vào giữa một cụm thời hạn ("thứ năm | tuần sau", "hạn là cuối | tuần này"): số từ
-    cần giữ thêm cho trọn cụm (tối đa 5); không thì 0. bare: các từ đã viết thường, bỏ dấu câu."""
-    lo = max(0, end - 5)
-    hi = min(len(bare), end + 5)
-    if end <= lo or end >= hi:
-        return 0
-    offsets = []
-    pos = 0
-    for word in bare[lo:hi]:
-        offsets.append(pos)
-        pos += len(word) + 1
-    text = " ".join(bare[lo:hi])
-    boundary = offsets[end - lo]
-    for match in DUE_RE.finditer(text):
-        start, stop = match.start(), match.end()
-        if start >= boundary:
-            break
-        if stop <= boundary:
-            continue
-        if (start > 0 and is_word_char(text[start - 1])) or (stop < len(text) and is_word_char(text[stop])):
-            continue
-        last = max(k for k in range(len(offsets)) if offsets[k] < stop)
-        return lo + last - end + 1
+_SHIFTS = _phrases("topic_shifts")
+_ITEMS = _phrases("topic_items")
+_NUMBERED = _phrases("topic_numbered")
+_ORDINALS = _phrases("topic_ordinals")
+_NUMBERS = _phrases("topic_numbers")
+SOFT_LEAD = set(DATA["topic_soft_lead"])
+_YEAR_WORDS = {"nay", "ngoái", "sau", "trước", "tới", "học", "mới", "đó", "ấy", "này"}
+
+
+def item_at(bare: list[str], i: int) -> int:
+    """"ưu điểm thứ hai", "câu hỏi cuối cùng", "phần 2", "bước ba" bắt đầu tại i: số từ của cụm; không phải thì 0.
+    Phải có danh từ đứng trước nên "thứ hai" (ngày trong tuần) không bị nhầm."""
+    n = len(bare)
+    if i > 0 and (bare[i - 1] + " " + bare[i]) in COMPOUNDS:
+        return 0        # "chú ý | một chút", "kết quả": danh từ là đuôi của một từ ghép
+    size = match_at(bare, i, _ITEMS)
+    if size > 0 and i + size < n:
+        more = match_at(bare, i + size, _ORDINALS)
+        if more > 0:
+            return size + more
+    size = match_at(bare, i, _NUMBERED)
+    if size > 0 and i + size < n:
+        j = i + size
+        more = match_at(bare, j, _NUMBERS)
+        if more > 0:
+            end = j + more
+            if end < n:
+                if (bare[end - 1] + " " + bare[end]) in COMPOUNDS:
+                    return 0    # "ý một chút", "câu hai bên"
+                if bare[end - 1] == "năm" and (bare[end] in _YEAR_WORDS or is_number(bare[end])):
+                    return 0    # "bài năm ngoái", "phần năm 2026"
+            return size + more
     return 0
 
 
-def split_long(sentence: str, max_tokens: int = 28) -> list[str]:
-    """Tách một 'câu' quá dài (thường do transcript không có dấu câu) thành các mệnh đề ngắn hơn."""
-    words = ws_words(sentence)
-    if len(words) <= max_tokens:
-        return [sentence]
-    bare = [strip_punct(w).lower() for w in words]
-    total = len(words)
-    half = max_tokens // 2
-    soft = max_tokens // 4 + 1
-    parts: list[str] = []
-    current: list[str] = []
-    hold = 0   # số từ còn phải giữ để không cắt ngang cụm thời hạn (mất hạn chót của việc cần làm)
-    for i in range(total):
-        if current and len(current) >= soft and not hold:
-            # ưu tiên ngắt ở dấu phẩy/chấm phẩy, rồi tới cụm mở ý mới ("ngoài ra", "tiếp theo"), sau cùng là từ nối
-            after_comma = words[i - 1][-1:] in (",", ";")
-            joined = (bare[i - 1] + " " + bare[i]) in COMPOUNDS
-            if after_comma or (not joined and (match_at(bare, i, _MARKERS) > 0
-                                               or (len(current) >= half and bare[i] in CONJUNCTIONS))):
-                parts.append(" ".join(current))
-                current = []
-        current.append(words[i])
-        if hold:
-            hold -= 1
-            if not hold:
-                parts.append(" ".join(current))
-                current = []
+def shift_at(bare: list[str], i: int) -> int:
+    """Lời dẫn chắc chắn sang ý mới bắt đầu tại i ("chuyển sang", "về phần", "câu hỏi thứ hai"): số từ; không có thì 0."""
+    size = match_at(bare, i, _SHIFTS)
+    if size > 0 and not (i > 0 and (bare[i - 1] + " " + bare[i]) in COMPOUNDS):
+        return size
+    return item_at(bare, i)
+
+
+def _shift_starts(bare: list[str]) -> list[bool]:
+    """Chỗ nên cắt một câu quá dài: ngay trước lời dẫn sang ý, kể cả từ đệm đứng trước nó ("và cái | ưu điểm thứ hai")."""
+    n = len(bare)
+    starts = [False] * n
+    i = 0
+    while i < n:
+        size = shift_at(bare, i)
+        if size == 0:
+            i += 1
             continue
-        if len(current) >= max_tokens:
-            hold = due_overhang(bare, i + 1)
-            if hold:
-                continue
-            # buộc phải cắt: đừng cắt ngang một từ ghép ("trực | tiếp")
-            if i + 1 < total and len(current) > 1 and (bare[i] + " " + bare[i + 1]) in COMPOUNDS:
-                parts.append(" ".join(current[:len(current) - 1]))
-                current = [words[i]]
-            else:
-                parts.append(" ".join(current))
-                current = []
-    if current:
-        parts.append(" ".join(current))
+        j = i
+        while j > 0 and i - j < 3 and bare[j - 1] in SOFT_LEAD:
+            j -= 1
+        starts[j] = True
+        i += size
+    return starts
+
+
+# ------------------------------------------------------ cắt câu nói dài
+CLAUSE_WORDS = 28        # câu ngắn hơn thì để nguyên
+CLAUSE_REACH = 42        # một mệnh đề dài nhất chừng này từ (chỉ khi không có chỗ nào cắt được)
+_CLAUSE = ((DATA["clause_end"], DATA["clause_start"], DATA["clause_start2"]), (DATA["clause_end_en"], DATA["clause_start_en"], {}))
+
+
+def _due_inside(bare: list[str]) -> list[bool]:
+    """Chỗ cắt nằm giữa một cụm thời hạn ("thứ năm | tuần sau", "cuối | tuần này"): cắt ở đó là mất hạn chót."""
+    n = len(bare)
+    inside = [False] * n
+    offsets = []
+    pos = 0
+    for word in bare:
+        offsets.append(pos)
+        pos += len(word) + 1
+    text = " ".join(bare)
+    k = 0
+    for match in DUE_RE.finditer(text):
+        start, stop = match.start(), match.end()
+        if (start > 0 and is_word_char(text[start - 1])) or (stop < len(text) and is_word_char(text[stop])):
+            continue
+        while k < n and offsets[k] <= start:
+            k += 1
+        while k < n and offsets[k] < stop:
+            inside[k] = True
+            k += 1
+    return inside
+
+
+def _same_number(bare: list[str], i: int) -> bool:
+    """Hai từ hai bên vị trí i thuộc cùng một con số: "hai | không hai hai", "bốn | mươi", "sáu | phẩy ba phần trăm"."""
+    a, b = bare[i - 1], bare[i]
+    if a not in _ONES and a not in _SCALES and a not in _POINTS:
+        return False
+    if b in _SCALES or b in _POINTS:
+        return True
+    if b == "phần" and i + 1 < len(bare) and bare[i + 1] == "trăm":
+        return True
+    # "một không gian", "năm nay" không phải là số: cần một chữ số nữa ở sau, hoặc hàng ở ngay trước
+    if b not in _ONES:
+        return False
+    return a in _SCALES or a in _POINTS or (i + 1 < len(bare) and (bare[i + 1] in _ONES or bare[i + 1] in _SCALES or bare[i + 1] in _POINTS))
+
+
+def _clause_scores(words: list[str], bare: list[str], bonds: set[str] | None = None) -> list[int]:
+    """Điểm đặt chỗ ngắt trước từng từ: từ trước hay kết thúc mệnh đề ("ạ", "rồi"; không phải "của", "những"), từ sau hay mở
+    đầu mệnh đề ("nhưng", "nếu"; không phải "này", "nhau"). Bảng điểm học từ văn bản có dấu câu."""
+    n = len(words)
+    ends, starts, pairs = _CLAUSE[0 if detect_language(" ".join(words)) == "vi" else 1]
+    shifts = _shift_starts(bare)
+    inside = _due_inside(bare)
+    scores = [0] * n
+    for i in range(1, n):
+        begin = starts.get(bare[i], 0)
+        if i + 1 < n:
+            pair = pairs.get(bare[i] + " " + bare[i + 1])
+            if pair is not None and pair > begin:
+                begin = pair
+        value = ends.get(bare[i - 1], 0) + begin
+        if words[i - 1][-1:] in (",", ";", ":"):
+            value += 40
+        if shifts[i]:
+            value += 50
+        joined = bare[i - 1] + " " + bare[i]
+        if joined in PAIRS or (bonds and joined in bonds) or _same_number(bare, i):
+            value -= 60
+        if inside[i]:
+            value -= 300
+        scores[i] = value
+    return scores
+
+
+def clause_scores(words: list[str]) -> list[int]:
+    return _clause_scores(words, [strip_punct(w).lower() for w in words])
+
+
+def edge_scores(bare: list[str]) -> int:
+    """Câu có trọn vẹn không: từ đầu có hay mở mệnh đề, từ cuối có hay kết mệnh đề (âm nhiều là câu bị cắt cụt)."""
+    n = len(bare)
+    if n == 0:
+        return 0
+    ends, starts, pairs = _CLAUSE[0 if detect_language(" ".join(bare)) == "vi" else 1]
+    begin = starts.get(bare[0], 0)
+    if n > 1:
+        pair = pairs.get(bare[0] + " " + bare[1])
+        if pair is not None and pair > begin:
+            begin = pair
+    return begin + ends.get(bare[n - 1], 0)
+
+
+def _clause_cost(size: int) -> int:
+    if size < 4:
+        return 60
+    if size < 7:
+        return 25
+    if size <= 24:
+        return 0
+    if size <= CLAUSE_WORDS:
+        return 3 * (size - 24)
+    return 12 + 15 * (size - CLAUSE_WORDS)
+
+
+CUE_LEFT = 6             # lời dẫn sang ý nằm giữa câu: phần trước nó phải đủ chừng này từ mới tách riêng
+
+
+def _split_at_cue(sentence: str, words: list[str], bare: list[str]) -> list[str]:
+    """Lời nói không dấu câu hay dính hai ý vào một câu: "...vừa sức với các bạn thôi | rồi bây giờ chúng mình sẽ sang phần hai".
+    Câu có dấu phẩy, hai chấm là câu viết đã có người ngắt sẵn: để nguyên."""
+    n = len(words)
+    if n < CUE_LEFT + 4:
+        return [sentence]
+    for word in words[:n - 1]:
+        if word[-1:] in (",", ";", ":"):
+            return [sentence]
+    starts = _shift_starts(bare)
+    parts: list[str] = []
+    begin = 0
+    for i in range(CUE_LEFT, n - 3):
+        if starts[i] and i - begin >= CUE_LEFT:
+            parts.append(" ".join(words[begin:i]))
+            begin = i
+    parts.append(" ".join(words[begin:]))
     return parts
 
 
-def split_raw_sentences(text: str) -> list[str]:
-    """Tách theo dấu kết câu (. ! ? …) có khoảng trắng theo sau và theo dấu xuống dòng."""
-    out: list[str] = []
+def split_long(sentence: str, max_tokens: int = CLAUSE_WORDS, bonds: set[str] | None = None) -> list[str]:
+    """Tách một 'câu' quá dài (thường do lời nói không có dấu câu) thành các mệnh đề ngắn hơn, chọn các chỗ ngắt cùng lúc
+    cho cả câu (quy hoạch động) để không mệnh đề nào bị cắt cụt ở "là", "của", "những"."""
+    words = ws_words(sentence)
+    n = len(words)
+    bare = [strip_punct(w).lower() for w in words]
+    if n <= max_tokens:
+        return _split_at_cue(sentence, words, bare)
+    scores = _clause_scores(words, bare, bonds)
+    costs = [_clause_cost(size) for size in range(CLAUSE_REACH + 1)]
+    best = [0] * (n + 1)
+    back = [0] * (n + 1)
+    for end in range(1, n + 1):
+        found = False
+        for size in range(1, min(end, CLAUSE_REACH) + 1):
+            i = end - size
+            value = best[i] + costs[size] + ((20 - scores[i]) if i > 0 else 0)
+            if not found or value < best[end]:
+                best[end] = value
+                back[end] = i
+                found = True
+    cuts = []
+    j = n
+    while j > 0:
+        cuts.append(j)
+        j = back[j]
+    cuts.reverse()
+    parts = []
+    start = 0
+    for end in cuts:
+        parts.append(" ".join(words[start:end]))
+        start = end
+    return parts
+
+
+# ------------------------------------------------- nối các câu vừa nhận dạng thành bản ghi, giữ lại chỗ nghỉ lâu
+PAUSE_LONG = (200, 0.5, 8)       # nghỉ rất lâu: gấp 2 lần nhịp thường của người nói, ít nhất nửa giây, chỉ 8% số chỗ nghỉ dài nhất
+PAUSE_MID = (140, 0.3, 25)       # nghỉ lâu hơn thường
+PAUSE_USUAL = 0.35               # nhịp nghỉ giữa hai câu khi chưa đủ số liệu
+_BACKCHANNEL = set(DATA["backchannel"])
+
+
+def _pause_limit(ordered: list[float], usual: float, rule: tuple[int, float, int]) -> float:
+    percent, floor, share = rule
+    limit = max(floor, usual * percent / 100)
+    if len(ordered) >= 12:
+        limit = max(limit, ordered[len(ordered) - 1 - len(ordered) * share // 100])
+    return limit
+
+
+def join_utterances(items: list[tuple[str, float]], glue: bool = True) -> str:
+    """items: (câu, số giây im lặng ngay trước câu đó; 0 nếu không biết). Trả về bản ghi: nghỉ lâu hơn thường thì xuống dòng, nghỉ
+    rất lâu thì cách một dòng trống. Mốc so là nhịp nghỉ của chính người nói trong bản ghi này. glue: mẩu một, hai từ bị rời ra vì
+    người nói kéo dài giọng ("Đầu." "Tiên." "Thì chúng ta...") được nối vào câu sau; bộ nhận dạng tự biết dấu câu thì không cần."""
+    glued: list[tuple[str, float]] = []
+    carry = ""
+    carry_gap = 0.0
+    for text, gap in items:
+        text = normalize_ws(text)
+        if not text:
+            continue
+        if carry:
+            text = carry + " " + text[:1].lower() + text[1:]
+            gap = max(gap, carry_gap)
+            carry = ""
+        words = text.split(" ")
+        bare = " ".join([strip_punct(w).lower() for w in words])
+        if glue and len(words) <= 2 and bare not in _BACKCHANNEL:
+            carry = text.rstrip(".")
+            carry_gap = gap
+            continue
+        glued.append((text, gap))
+    if carry:
+        glued.append((carry + ".", carry_gap))
+    known = sorted([gap for _, gap in glued[1:] if gap > 0])
+    usual = PAUSE_USUAL
+    if len(known) >= 8:
+        usual = max(0.1, known[len(known) // 2])
+    elif known:
+        usual = max(usual, known[0])        # vài câu mà câu nào cũng cách nhau lâu: đó là nhịp nói, không phải sang ý
+    very_long = _pause_limit(known, usual, PAUSE_LONG)
+    longer = _pause_limit(known, usual, PAUSE_MID)
+    out = ""
+    for k in range(len(glued)):
+        text, gap = glued[k]
+        if k > 0:
+            out += "\n\n" if gap >= very_long else ("\n" if gap >= longer else " ")
+        out += text
+    return out
+
+
+def split_with_gaps(text: str) -> list[tuple[str, int]]:
+    """Tách theo dấu kết câu (. ! ? …) có khoảng trắng theo sau và theo dấu xuống dòng. Kèm mỗi câu là chỗ ngăn trước nó:
+    0 cùng dòng, 1 xuống dòng, 2 có dòng trống (người nói nghỉ lâu, hoặc người viết sang đoạn mới)."""
+    out: list[tuple[str, int]] = []
     n = len(text)
     start = 0
     i = 0
+    lines = 0
     while i < n:
         ch = text[i]
         cut = -1
@@ -337,14 +683,17 @@ def split_raw_sentences(text: str) -> list[str]:
             continue
         piece = normalize_edges(text[start:cut])
         if piece:
-            out.append(piece)
+            out.append((piece, min(2, lines) if out else 0))
+            lines = 0
         i = cut
         while i < n and _WS_ONE_RE.match(text[i]):
+            if text[i] == "\n":
+                lines += 1
             i += 1
         start = i
     piece = normalize_edges(text[start:])
     if piece:
-        out.append(piece)
+        out.append((piece, min(2, lines) if out else 0))
     return out
 
 
@@ -358,14 +707,139 @@ def normalize_edges(text: str) -> str:
     return text[start:end]
 
 
-def split_sentences(text: str, max_tokens: int = 28) -> list[str]:
-    text = text or ""
-    sentences: list[str] = []
-    for raw in split_raw_sentences(text):
-        for part in split_long(raw, max_tokens=max_tokens):
+_TAIL_CUES = _phrases("topic_tail_cues")
+_TAIL_FILL = _phrases("topic_tail_fill")
+TAIL_REACH = 8
+
+
+def _cue_tail(bare: list[str]) -> int:
+    """Vị trí bắt đầu của lời dẫn bị rớt lại ở cuối câu ("... này | tiếp theo là"); không có thì trả về độ dài câu."""
+    n = len(bare)
+    for i in range(max(0, n - TAIL_REACH), n):
+        size = match_at(bare, i, _TAIL_CUES)
+        if size == 0 or (i > 0 and (bare[i - 1] + " " + bare[i]) in COMPOUNDS):
+            continue
+        pos = i + size
+        while pos < n:
+            step = match_at(bare, pos, _TAIL_CUES)
+            if step == 0:
+                step = match_at(bare, pos, _TAIL_FILL)
+            if step == 0:
+                break
+            pos += step
+        # "ngày thứ hai", "bài tiếp theo": không có "là, về, thì" theo sau thì đó là phần của câu trước
+        if pos == n and i + size < n:
+            return i
+    return n
+
+
+def _lower_first(text: str) -> str:
+    """Hạ chữ hoa đầu câu khi nối vào sau lời dẫn, trừ tên riêng nhiều chữ hoa ("Hà Nội", "FPT")."""
+    words = text.split(" ")
+    first = words[0]
+    if len(first) > 1 and first[1:] != first[1:].lower():
+        return text
+    if len(words) > 1 and words[1][:1] != words[1][:1].lower():
+        return text
+    return text[:1].lower() + text[1:]
+
+
+MEND_SCORE = -35         # điểm đặt chỗ ngắt thấp hơn mức này thì dấu chấm ở đó gần như chắc chắn là nhầm
+
+
+def _bonds(low: list[list[str]]) -> set[str]:
+    """Cặp âm tiết hầu như luôn đi liền nhau trong chính bài này ("nước hoa", "xuân quỳnh"): coi như một từ, không cắt ở giữa."""
+    single: dict[str, int] = {}
+    pairs: dict[str, int] = {}
+    for words in low:
+        for i in range(len(words)):
+            single[words[i]] = single.get(words[i], 0) + 1
+            if i > 0 and words[i - 1] not in STOPWORDS and words[i] not in STOPWORDS:
+                pair = words[i - 1] + " " + words[i]
+                pairs[pair] = pairs.get(pair, 0) + 1
+    out: set[str] = set()
+    for pair, count in pairs.items():
+        a, b = pair.split(" ")
+        if count >= 2 and a and b and count * 5 >= min(single[a], single[b]):
+            out.add(pair)
+    return out
+
+
+def _mend(raws: list[tuple[str, int]], low: list[list[str]], bonds: set[str]) -> list[tuple[str, int]]:
+    """Máy nhận dạng chấm câu theo chỗ người nói ngừng, nên có khi chấm vào giữa một từ vì họ ngập ngừng: "về cái thiết. Kế của
+    đa số", "một cái công. Ty ở bên ngoài". Nối lại, và bỏ luôn quãng dừng ở đó: dừng giữa chừng một từ không phải là sang ý.
+    Chỉ làm với lời nói chưa có dấu phẩy; văn bản người gõ giữ nguyên."""
+    total = 0
+    commas = 0
+    for raw, _ in raws:
+        for word in ws_words(raw):
+            total += 1
+            if word[-1:] == ",":
+                commas += 1
+    if commas * 200 >= total:
+        return raws
+    out: list[tuple[str, int]] = []
+    for k in range(len(raws)):
+        raw, gap = raws[k]
+        if k == 0 or not low[k - 1] or not low[k] or raws[k - 1][0][-1:] != ".":
+            out.append((raw, gap))
+            continue
+        left, right = low[k - 1], low[k]
+        a, b = left[len(left) - 1], right[0]
+        joined = a + " " + b
+        broken = False
+        if a not in HONORIFICS and b not in HONORIFICS:
+            taken = (len(left) > 1 and (left[len(left) - 2] + " " + a) in PAIRS) or \
+                    (len(right) > 1 and (b + " " + right[1]) in PAIRS)
+            broken = (not taken and (joined in PAIRS or joined in bonds)) or _same_number(left[len(left) - 1:] + right[:2], 1)
+        if not broken and not shift_at(right, 0):
+            around = left[max(0, len(left) - 3):] + right[:3]
+            broken = _clause_scores(around, around)[min(3, len(left))] <= MEND_SCORE
+        if broken:
+            before, before_gap = out[len(out) - 1]
+            out[len(out) - 1] = (before[:len(before) - 1] + " " + _lower_first(raw), before_gap)
+        else:
+            out.append((raw, gap))
+    return out
+
+
+def split_sentences_with_gaps(text: str, max_tokens: int = CLAUSE_WORDS) -> list[tuple[str, int]]:
+    """Các câu của bản ghi, mỗi câu kèm chỗ ngăn trước nó (0, 1, 2 như split_with_gaps)."""
+    pieces: list[tuple[str, int]] = []
+    carry = ""
+    carry_gap = 0
+    raws = split_with_gaps(text or "")
+    low = [[strip_punct(w).lower() for w in ws_words(raw)] for raw, _ in raws]
+    bonds = _bonds(low)
+    raws = _mend(raws, low, bonds)
+    for k in range(len(raws)):
+        raw, gap = raws[k]
+        if carry:
+            raw = carry + " " + _lower_first(raw)
+            gap = max(gap, carry_gap)
+            carry = ""
+        if k + 1 < len(raws):
+            words = ws_words(raw)
+            at = _cue_tail([strip_punct(w).lower() for w in words])
+            if at < len(words):
+                carry = " ".join(words[at:]).rstrip(".")
+                carry_gap = 0
+                if at == 0:
+                    carry_gap = gap
+                    continue
+                raw = " ".join(words[:at]) + "."
+        pieces.append((raw, gap))
+    sentences: list[tuple[str, int]] = []
+    for raw, gap in pieces:
+        for part in split_long(raw, max_tokens, bonds):
             if part:
-                sentences.append(part)
+                sentences.append((part, gap))
+                gap = 0
     return sentences
+
+
+def split_sentences(text: str, max_tokens: int = CLAUSE_WORDS) -> list[str]:
+    return [sentence for sentence, _ in split_sentences_with_gaps(text, max_tokens)]
 
 
 # -------------------------------------------------------------- câu đã phân tích
@@ -373,11 +847,12 @@ class Sentence:
     """Một câu kèm các dạng tách từ dùng lại nhiều lần."""
 
     __slots__ = ("idx", "text", "cased", "tokens", "words", "flags", "content", "cset", "ntok", "score",
-                 "question", "greeting", "decision", "action", "owner", "due", "has_number", "repeat")
+                 "question", "greeting", "decision", "action", "owner", "due", "has_number", "repeat", "gap")
 
-    def __init__(self, idx: int, text: str):
+    def __init__(self, idx: int, text: str, gap: int = 0):
         self.idx = idx
         self.text = text
+        self.gap = gap              # chỗ ngăn trước câu: 0 cùng dòng, 1 xuống dòng, 2 có dòng trống
         self.cased = tokenize_cased(text)
         self.tokens = [t.lower() for t in self.cased]
         self.words, self.flags = segment(self.tokens)
@@ -396,7 +871,7 @@ class Sentence:
 
 
 def analyze_sentences(text: str) -> list[Sentence]:
-    sentences = [Sentence(i, s) for i, s in enumerate(split_sentences(nfc(text)))]
+    sentences = [Sentence(i, s, gap) for i, (s, gap) in enumerate(split_sentences_with_gaps(nfc(text)))]
     # câu lặp lại nguyên văn (người nói nhắc lại, transcript bị dán hai lần): chỉ tính lần đầu
     seen: set[str] = set()
     for sentence in sentences:
@@ -457,6 +932,8 @@ def keyphrase_stats(sentences: list[Sentence]) -> KeyStats:
     for sentence in sentences:
         words, flags = sentence.words, sentence.flags
         n = len(words)
+        # từ dính liền với từ trước nó, cụm từ khóa không được cắt ở đó: "máy pha cà | phê", "phê | cũ"
+        tied = [i > 0 and (words[i - 1] + " " + words[i]) in PAIRS for i in range(n)] + [False, False, False]
         # vị trí âm tiết đầu của từng từ, để biết từ đó có viết hoa giữa câu không (tên riêng, tên sản phẩm)
         offset = 0
         for i in range(n):
@@ -474,9 +951,10 @@ def keyphrase_stats(sentences: list[Sentence]) -> KeyStats:
                     stats.standalone[word] = stats.standalone.get(word, 0) + 1
                 if offset > 0 and sentence.cased[offset][:1].isupper():
                     stats.proper[word] = stats.proper.get(word, 0) + 1
-                if right:
-                    stats.add([word, words[i + 1]])
-                    if i + 2 < n and flags[i + 2]:
+                if right and not tied[i]:
+                    if not tied[i + 2]:
+                        stats.add([word, words[i + 1]])
+                    if i + 2 < n and flags[i + 2] and not tied[i + 3]:
                         stats.add([word, words[i + 1], words[i + 2]])
             offset += size
     return stats

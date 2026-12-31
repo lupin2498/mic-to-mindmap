@@ -1,11 +1,11 @@
 /* Web Worker chạy bộ nhận dạng giọng nói ngay trên máy: tải mô hình (một lần, lưu lại trong máy), nhận âm thanh từ
-   trang, trả về văn bản. Trang nói chuyện với worker qua asr.js; phần tính toán nằm ở asr-core.js.
+   trang, trả về văn bản. Trang nói chuyện với worker qua asr.js; phần tính toán nằm ở asr-core.js và ../sentences.js.
 
    Trang -> worker:  check | prepare | open {id, kind: 'live' | 'file'} | audio {id, samples, rate} | pause {id} | end {id} | cancel {id}
    Worker -> trang:  model {downloaded, bytes, language} | load {phase, loaded, total} | ready | load-error {code, message}
-                     final {id, text} | partial {id, text} | progress {id, seconds, waiting} | done {id, seconds} | error {id, message} */
+                     final {id, text, gap} | partial {id, text} | progress {id, seconds, waiting} | done {id, seconds} | error {id, message} */
 'use strict';
-importScripts('asr-core.js');
+importScripts('asr-core.js', '../sentences.js');
 const core = self.M2MAsrCore;
 const BASE = new URL('./', self.location.href).href;
 const CACHE_PREFIX = 'm2masr-';           // service worker của ứng dụng không đụng tới các kho có tiền tố này
@@ -228,12 +228,12 @@ function openJob(id, kind) {
     id, kind, segmenter: new core.Segmenter(), resampler: null, rate: 0, queue: [], ended: false, cancelled: false,
     received: 0, finished: 0, interimAt: 0, interimCost: 0, shown: '',
   };
-  job.sentences = new core.Sentences((text) => postMessage({ type: 'final', id, text }));
+  job.sentences = new self.M2MSentences((text, gap) => postMessage({ type: 'final', id, text, gap }));
   jobs.push(job);
 }
 function enqueue(job, segments) {
   // giữ dạng 16 bit: đang chờ tải mô hình mà người dùng nói cả tiếng thì cũng chỉ tốn khoảng 115 MB
-  for (const segment of segments) job.queue.push({ samples: core.toInt16(segment.samples), start: segment.start, pause: segment.pause });
+  for (const segment of segments) job.queue.push(Object.assign({}, segment, { samples: core.toInt16(segment.samples) }));
 }
 function feed(job, samples, rate) {
   if (job.rate !== rate) {
@@ -276,7 +276,7 @@ async function pump() {
       }
       const item = job.queue.shift();
       if (item) {
-        const words = await recognize(core.toFloat32(item.samples));
+        const words = core.settleWords(await recognize(core.toFloat32(item.samples)), item.rests);
         if (job.cancelled) continue;
         job.finished = item.start + item.samples.length / core.RATE;
         // đoạn được cắt ở giữa quãng ngừng: nửa sau của quãng ngừng cũng chưa có từ nào

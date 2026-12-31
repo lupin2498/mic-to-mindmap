@@ -5,24 +5,29 @@ Bản JavaScript tương ứng nằm ở app/static/engine.js và phải cho k�
 from __future__ import annotations
 
 import math
-import re
 
 from .engine_data import DATA
 from .mindmap import normalize_mindmap
+from .outline import TALK_SENTENCES, announced_name, bare_words, cues_of, item_of, main_phrase, outline
 from .textutil import (
     COMPOUNDS,
     CONJUNCTIONS,
     DUE_RE,
     GENERIC,
     HONORIFICS,
+    KeyStats,
+    PAIRS,
     STOPWORDS,
     Sentence,
     analyze_sentences,
     build_index,
     capitalize_first,
-    contains_words,
+    clause_scores,
+    digits_for_words,
+    edge_scores,
     find_phrase,
     is_word_char,
+    item_at,
     keyphrase_stats,
     match_at,
     nfc,
@@ -31,8 +36,10 @@ from .textutil import (
     resolve_language,
     round_half_up,
     score_sentences,
+    segment,
     segment_phrases,
     strip_punct,
+    tokenize,
     truncate,
     ws_words,
 )
@@ -69,6 +76,7 @@ _DECISION_VERBS = _plain_index("decision_verbs")
 _DECISION_LEAD = _plain_index("decision_lead")
 _TOPIC_INTRO = _plain_index("topic_intro")
 TITLE_SKIP = set(DATA["title_skip"])
+_TITLE_VAGUE = _plain_index("title_vague")
 ORG_SUFFIXES = set(DATA["org_suffixes"])
 DONE_MARKERS = set(DATA["done_markers"])
 PENDING_NEAR = set(DATA["pending_near"])
@@ -761,39 +769,26 @@ def strip_decision_prefix(cleaned: str) -> str:
     return capitalize_first(" ".join(words[i:]))
 
 
-def strip_topic_marker(text: str) -> str:
-    """"Về chi phí thì chi phí quảng cáo tăng..." -> "Chi phí quảng cáo tăng..." (chỉ dùng khi nhãn quá dài)."""
-    words = ws_words(text)
-    n = len(words)
-    if n < 6 or strip_punct(words[0]).lower() not in ("về", "còn", "riêng"):
-        return text
-    for i in range(2, min(6, n - 3)):
-        if strip_punct(words[i]).lower() == "thì":
-            return capitalize_first(" ".join(words[i + 1:]))
-    return text
+_VERB_NEEDS_SUBJECT = {"is", "are", "was", "were", "has", "have", "had", "will", "can", "could", "would", "should", "là"}
 
 
-def compress_leaf(cleaned: str, phrase_parts: list[str] | None = None, limit: int = LEAF_CHARS) -> str:
-    """Rút một câu thành nhãn ngắn cho nút lá: bỏ cụm từ khóa ở đầu khi tên nhánh đã nói thay ("Khách hàng đã phản hồi
-    tốt" dưới nhánh "Khách hàng" -> "Đã phản hồi tốt"), câu quá dài thì bỏ phần dẫn "về ... thì" rồi cắt gọn."""
+def compress_leaf(cleaned: str, phrase_parts: list[str]) -> str:
+    """Bỏ cụm từ khóa ở đầu nhãn khi tên nhánh đã nói thay: "Khách hàng đã phản hồi tốt" dưới nhánh "Khách hàng" -> "Đã phản hồi
+    tốt"."""
     text = strip_terminal(cleaned)
-    if phrase_parts:
-        words = ws_words(text)
-        size = len(phrase_parts)
-        # chỉ bỏ khi sau cụm từ khóa là hư từ ("đã", "thì", "is"): nếu là danh từ thì cụm chưa hết ("dữ liệu bệnh nhân")
-        if len(words) - size >= 3 and strip_punct(words[size]).lower() in STOPWORDS:
-            ok = True
-            for k in range(size):
-                if words[k].lower() != phrase_parts[k]:
-                    ok = False
-                    break
-            if ok:
-                rest = clean_sentence(" ".join(words[size:]))
-                if rest:
-                    text = strip_terminal(rest)
-    if len(text) > limit:
-        text = strip_topic_marker(text)
-    return truncate(capitalize_first(text), limit)
+    size = len(phrase_parts)
+    words = ws_words(text)
+    if size == 0 or len(words) - size < 3:
+        return capitalize_first(text)
+    # chỉ bỏ khi sau cụm từ khóa là hư từ ("đã", "thì"): nếu là danh từ thì cụm chưa hết ("dữ liệu bệnh nhân")
+    follow = strip_punct(words[size]).lower()
+    if follow not in STOPWORDS or follow in _VERB_NEEDS_SUBJECT:
+        return capitalize_first(text)
+    for k in range(size):
+        if words[k].lower() != phrase_parts[k]:
+            return capitalize_first(text)
+    rest = strip_terminal(clean_sentence(" ".join(words[size:])))
+    return capitalize_first(rest or text)
 
 
 def topic_from_intro(sentences: list[Sentence]) -> str:
@@ -822,16 +817,21 @@ def topic_from_intro(sentences: list[Sentence]) -> str:
                     break
             if end - j < 2 or low[j] in STOPWORDS:
                 continue
+            if len(sentences) >= TALK_SENTENCES and find_phrase(low[j:end], _TITLE_VAGUE) >= 0:
+                continue        # "talk about how they operate": bài dài thì lấy cụm từ nổi bật nhất còn rõ hơn
             return truncate(capitalize_first(strip_terminal(" ".join(words[j:end]))), TITLE_CHARS)
     return ""
 
 
-def suggest_title(keywords: list[str], sentences: list[Sentence]) -> str:
-    """Tiêu đề gợi ý khi người dùng không đặt: chủ đề nêu ở câu mở đầu, không có thì hai cụm từ khóa đầu,
-    không có nữa thì câu đầu tiên."""
+def suggest_title(keywords: list[str], sentences: list[Sentence], names: set[str] | None = None) -> str:
+    """Tiêu đề gợi ý khi người dùng không đặt: chủ đề nêu ở câu mở đầu; không có thì cụm từ nói suốt bài, hoặc vài ý nổi bật nhất ghép
+    lại; ghi chú ngắn không nhắc lại gì thì hai từ khóa đầu; không có nữa thì câu đầu tiên."""
     title = topic_from_intro(sentences)
     if title:
         return title
+    title = main_phrase(sentences, names or set())
+    if title:
+        return truncate(title, TITLE_CHARS)
     if keywords:
         title = capitalize_first(keywords[0])
         if len(keywords) > 1:
@@ -844,13 +844,311 @@ def suggest_title(keywords: list[str], sentences: list[Sentence]) -> str:
 
 
 # -------------------------------------------------------------- sơ đồ tư duy
-def build_mindmap(title: str, labels: dict, sentences: list[Sentence], keywords: list[str], key_parts: dict,
-                  summary: list[Sentence], decisions: list[Sentence], actions: list[tuple[Sentence, dict]],
-                  style: dict | None = None) -> dict:
-    """Gốc -> các chủ đề (cụm từ khóa) -> ý ngắn; cộng nhánh Quyết định và Việc cần làm. Mỗi câu chỉ xuất hiện một lần."""
+_TIDY_FILLERS = set(DATA["tidy_fillers"])
+_TIDY_KEEP = set(DATA["tidy_keep_cai"])
+_TIDY_DROP = _plain_index("tidy_drop")
+_TIDY_LEAD = _plain_index("tidy_lead")
+_TIDY_VERY = set(DATA["tidy_very"])
+NODE_CHARS = 64          # nhãn của một ý con: vừa hai dòng trên màn hình điện thoại
+NODE_WORDS = 5           # ngắn nhất khi cắt ở chỗ ngắt tự nhiên
+NODE_SPARE = 14          # được dài hơn chừng này ký tự nếu nhờ vậy mà trọn ý
+
+
+def tidy_spoken(text: str) -> str:
+    """Bỏ phần thừa của lời nói để nhãn trên sơ đồ gọn lại mà không đổi ý: từ đệm ("ờ", "ạ"), "cái" thừa, "rất là" -> "rất",
+    câu hỏi đuôi ("đúng không ạ"), từ nói lặp, từ nối ở đầu câu ("nên là", "và")."""
+    words = [w for w in ws_words(text) if strip_punct(w)]
+    low = [strip_punct(w).lower() for w in words]
+    n = len(words)
+    out: list[str] = []
+    i = 0
+    while i < n:
+        word = low[i]
+        size = match_at(low, i, _TIDY_DROP)
+        if size > 0:
+            i += size
+            continue
+        if word in _TIDY_FILLERS and not (i + 1 < n and (word + " " + low[i + 1]) in PAIRS):
+            i += 1
+            continue
+        if word == "cái" and i + 1 < n and low[i + 1] not in _TIDY_KEEP:
+            i += 1
+            continue
+        if word == "là" and i > 0 and low[i - 1] in _TIDY_VERY and i + 1 < n:
+            i += 1
+            continue
+        out.append(words[i])
+        # nói lặp 1-4 từ liền nhau: "liên quan đến liên quan đến", "không đáng kể không đáng kể"
+        for size in range(4, 0, -1):
+            if len(out) >= 2 * size:
+                same = True
+                for k in range(size):
+                    if strip_punct(out[len(out) - 1 - k]).lower() != strip_punct(out[len(out) - 1 - k - size]).lower():
+                        same = False
+                        break
+                if same and not (size == 1 and strip_punct(out[len(out) - 1]).lower() not in STUTTER):
+                    del out[len(out) - size:]
+                    break
+        i += 1
+    low = [strip_punct(w).lower() for w in out]
+    start = 0
+    for _ in range(4):
+        size = match_at(low, start, _TIDY_LEAD) if start < len(low) else 0
+        if size == 0 or len(low) - start - size < 4 or (size == 1 and (low[start] + " " + low[start + 1]) in COMPOUNDS):
+            break
+        start += size
+    return " ".join(out[start:])
+
+
+_CUT_CLAUSE = _plain_index("cut_before_clause")
+_CUT_PHRASE = _plain_index("cut_before_phrase")
+_THEME_LEAD = _plain_index("theme_lead")
+_THEME_BAD = set(DATA["theme_bad"])
+_ANAPHORA = _plain_index("leaf_anaphora")
+_CHATTER = _plain_index("leaf_chatter")
+THEME_WORDS = 7          # "X thì Y": X dài nhất
+
+
+def natural_cut(text: str, limit: int) -> str:
+    """Nhãn dài thì dừng trước một từ nối ("và", "nhưng", "để"...) sao cho phần giữ lại vẫn trọn ý; không có chỗ nào như vậy mới
+    cắt ngang và thêm "…"."""
+    if len(text) <= limit + NODE_SPARE:
+        return text
+    words = ws_words(text)
+    low = [strip_punct(w).lower() for w in words]
+    scores = clause_scores(words)
+    length = 0
+    best = 0
+    best_value = 0
+    for i in range(len(words) - 1):
+        length += len(words[i]) + (1 if i > 0 else 0)
+        if length > limit + NODE_SPARE:
+            break
+        k = i + 1
+        if k < NODE_WORDS or (low[i] + " " + low[k]) in PAIRS or low[i] in STOPWORDS:
+            continue
+        if words[i][-1:] in (",", ";"):
+            value = 40
+        elif match_at(low, k, _CUT_CLAUSE) > 0:
+            value = 30
+        elif match_at(low, k, _CUT_PHRASE) > 0:
+            value = 10
+        elif scores[k] >= 20:
+            value = 20
+        else:
+            continue
+        value += k
+        if value > best_value:
+            best, best_value = k, value
+    if best == 0:
+        return truncate(text, limit)
+    return strip_terminal(" ".join(words[:best]))
+
+
+_LOOSE_NOUNS = set(DATA["topic_loose_items"]) | set(DATA["topic_main_items"])
+
+
+def _item_label(text: str) -> str:
+    """"Cái ưu điểm thứ hai của nước hoa chiết đó chính là vì giá nó khá là rẻ" -> "Ưu điểm thứ hai: giá nó khá rẻ";
+    "còn một vấn đề nữa là tồn kho đang khá cao" -> "tồn kho đang khá cao" ("vấn đề", "cái" không nói lên gì)."""
+    words = [w for w in ws_words(text) if strip_punct(w)]
+    low = [strip_punct(w).lower() for w in words]
+    n = len(words)
+    for i in range(min(n, 8)):
+        size = item_at(low, i)
+        if size == 0:
+            continue
+        for j in range(i + size, min(n - 2, i + size + 14)):
+            if low[j] != "là" and not (low[j] in ("is", "are") and j == i + size):
+                continue
+            k = j + 1
+            while k < n - 2 and low[k] in ("vì", "về", "việc", "cái", "do", "ở", "là", "những", "các"):
+                k += 1
+            if n - k < 2:
+                return ""
+            rest = " ".join(words[k:])
+            noun = low[i] if low[i] in _LOOSE_NOUNS else low[i] + " " + low[min(i + 1, n - 1)]
+            if noun in _LOOSE_NOUNS:
+                return capitalize_first(rest) if n - k >= 4 else ""
+            return capitalize_first(" ".join([strip_punct(w) for w in words[i:i + size]])) + ": " + rest
+        return ""
+    return ""
+
+
+def _theme_label(text: str, parent: str) -> str:
+    """Câu tiếng Việt hay có dạng "đề thì thuyết": "Về vàng miếng thì cũng tăng 61%" -> "Vàng miếng: cũng tăng 61%". Phần đề trùng
+    tên nhánh hoặc bị nhắc lại ngay sau đó thì bỏ."""
+    words = [w for w in ws_words(text) if strip_punct(w)]
+    low = [strip_punct(w).lower() for w in words]
+    n = len(words)
+    start = match_at(low, 0, _THEME_LEAD) if n else 0
+    if start >= n:
+        return ""
+    for i in range(start, min(n - 2, start + THEME_WORDS + 1)):
+        if low[i] == "thì":
+            if i == start:
+                return ""
+            real = False
+            for word in low[start:i]:
+                if word not in STOPWORDS and word not in GENERIC:
+                    real = True
+            if not real or (i - start == 1 and start == 0):
+                return ""
+            theme = " ".join(low[start:i])
+            rest = words[i + 1:]
+            if theme == parent or low[i + 1:i + 1 + i - start] == low[start:i]:
+                return capitalize_first(" ".join(rest)) if len(rest) >= 4 else ""
+            return capitalize_first(strip_terminal(" ".join(words[start:i]))) + ": " + " ".join(rest)
+        if low[i] in _THEME_BAD or words[i][-1:] in (",", ";", ":"):
+            return ""
+    return ""
+
+
+def _special_label(text: str, limit: int) -> str:
+    """Nhãn của một quyết định, một việc cần làm: bỏ phần thừa của lời nói ("nhưng mà phải nhờ thợ..."). Dài quá thì cắt kèm "…" chứ
+    không cắt êm như ý con, để người đọc biết là còn nữa."""
+    return truncate(capitalize_first(digits_for_words(tidy_spoken(text))) or text, limit)
+
+
+def _leaf(sentence: Sentence, syllables: list[str] | None = None) -> dict:
+    parts = syllables or []
+    tidy = digits_for_words(tidy_spoken(sentence.text)) or sentence.text     # câu chỉ toàn từ đệm: để nguyên
+    label = _item_label(tidy) or _theme_label(clean_sentence(tidy), " ".join(parts))
+    if label:
+        return {"title": natural_cut(strip_terminal(label), NODE_CHARS + 8), "children": []}
+    return {"title": natural_cut(compress_leaf(clean_sentence(tidy), parts), NODE_CHARS), "children": []}
+
+
+def _fresh_words(sentence: Sentence, known: set[str]) -> int:
+    """Số từ nội dung của câu nằm ngoài tên bài và tên nhánh."""
+    fresh = 0
+    for word in sentence.cset:
+        if word not in GENERIC and word not in known:
+            fresh += 1
+    return fresh
+
+
+def _pick_leaves(part: list[Sentence], used: set[int], stats: KeyStats, limit: int, known: set[str]) -> list[Sentence]:
+    """Vài câu tiêu biểu nhất của một ý, theo đúng thứ tự nói. Ưu tiên câu nhiều từ riêng của ý đó, câu mở ý, câu nêu mục."""
+    local: dict[str, int] = {}
+    for s in part:
+        for word in s.content:
+            local[word] = local.get(word, 0) + 1
+    ranked: list[tuple[float, Sentence]] = []
+    for s in part:
+        if s.idx in used or s.ntok < 4 or s.greeting or s.question or s.repeat:
+            continue
+        fresh = _fresh_words(s, known)
+        named = announced_name(s.text) != ""
+        if fresh == 0 or (fresh == 1 and named):
+            continue            # câu dẫn chỉ nhắc lại tên nhánh: "thứ hai là vấn đề thanh toán", "moving on to fertilizer"
+        own = 0.0
+        seen: set[str] = set()
+        for word in s.content:
+            if word in seen or word in GENERIC:
+                continue
+            seen.add(word)
+            if local[word] >= 2:
+                own += local[word] / max(local[word], stats.count.get(word, 0))
+        value = s.score + own / math.sqrt(s.ntok)
+        bare = bare_words(s.text)
+        if item_of(bare)[0]:
+            value += 1.5        # "ưu điểm thứ hai là...": mục của liệt kê, đúng thứ cần giữ lại
+        elif "cont" in cues_of(bare):
+            value -= 0.1
+        elif match_at(bare, 0, _ANAPHORA) > 0:
+            value -= 0.4        # "nó rất là khó chịu": tách khỏi câu trước thì không ai hiểu "nó" là gì
+        for i in range(len(bare)):
+            if match_at(bare, i, _CHATTER) > 0:
+                value -= 0.8    # chào hỏi, xin đăng ký kênh
+                break
+        value += max(-60, min(0, edge_scores(bare))) / 100
+        if s.idx == part[0].idx:
+            value += 0.2
+        if s.idx < part[0].idx + 2 and fresh >= 3 and named:
+            value += 0.6        # vừa nêu tên ý vừa nói luôn điều chính: "về ưu điểm thì nước hoa chiết có giá khá rẻ"
+        if len(bare) < 7 and not item_of(bare)[0]:
+            value -= 0.4        # mẩu câu cụt: "một chai nước hoa phun"
+        ranked.append((value, s))
+    ranked.sort(key=lambda pair: (-pair[0], pair[1].idx))
+    chosen: list[Sentence] = []
+    for _, s in ranked:
+        if len(chosen) >= limit:
+            break
+        double = False
+        for c in chosen:
+            if _similarity(s, c) >= 0.5:
+                double = True
+                break
+        if not double:
+            chosen.append(s)
+    chosen.sort(key=lambda s: s.idx)
+    return chosen
+
+
+# từ TALK_SENTENCES câu trở lên thì sơ đồ chỉ nhận quyết định, việc cần làm có dấu hiệu chắc chắn
+_NEVER_OWNER = set(DATA["owner_never"])
+_NOUN_BEFORE = set(DATA["decision_noun_before"])
+_MODAL_WORDS = {"phải", "cần", "sẽ", "nên", "cần phải", "sẽ phải", "hoàn thành", "must", "will", "should", "have to", "need to"}
+_AFTER_LOOSE = {"rồi", "không", "chưa", "nhé", "nha", "nhá", "ạ", "thì", "đúng", "của", "đâu", "gì", "of"}
+_NOT_YET = {"sẽ", "phải", "tự", "will"}
+
+
+def _firm_action(sentence: Sentence, item: dict) -> bool:
+    """Bài giảng, bài nói chuyện đầy câu có "phải", "cần", "hoàn thành" mà chẳng giao việc cho ai. Lên sơ đồ khi có hạn, có người
+    nhận, hoặc có ít nhất hai dấu hiệu giao việc."""
+    if item["due"]:
+        return True
+    words = sentence.words
+    strong, weak = _action_strength(words)
+    # "sẽ phải", "cần phải" chỉ là một dấu hiệu; phải có thêm động từ giao việc ("gửi", "chuẩn bị", "phụ trách")
+    verbs = 0
+    for i in range(len(words)):
+        if (match_at(words, i, _ACTION_STRONG) > 0 or match_at(words, i, _ACTION_WEAK) > 0) and match_at(words, i, _MODALS) == 0 \
+                and words[i] not in _MODAL_WORDS:
+            verbs += 1
+    asked = False
+    for word in words:
+        if word.split(" ")[0] in ("hãy", "nhớ", "đừng", "please", "remember"):
+            asked = True
+    if not asked:
+        for word in words[:4]:
+            if word.split(" ")[0] in ("nếu", "khi", "if", "when"):
+                return False    # "khi có bản thảo gửi đến thì chị phải đọc duyệt": kể việc thường làm, không giao việc
+    owner = ws_words(item["owner"].lower())
+    if owner and owner[len(owner) - 1] not in _NEVER_OWNER and (verbs > 0 or owner[0] in HONORIFICS):
+        return True
+    return strong >= 1 and verbs > 0 and strong + weak >= 2
+
+
+def _firm_decision(sentence: Sentence) -> bool:
+    """"Chúng ta thống nhất giảm giá" là quyết định; "cái khâu duyệt bản thảo", "quyết định của biên tập viên" chỉ là nhắc tới."""
+    words = sentence.words
+    n = len(words)
+    for i in range(n):
+        size = match_at(words, i, _DECISION)
+        if size == 0 or _negated(words, i, 2):
+            continue
+        if i > 0 and words[i - 1] in _NOUN_BEFORE:
+            continue
+        if i + size >= n or words[i + size].split(" ")[0] in _AFTER_LOOSE:
+            continue
+        if _preceded(words, i, 3, _NOT_YET):
+            continue
+        return True
+    return False
+
+
+def build_mindmap(title: str, labels: dict, sentences: list[Sentence], keywords: list[str], stats: KeyStats,
+                  decisions: list[Sentence], actions: list[tuple[Sentence, dict]], style: dict | None = None,
+                  language: str = "vi", names: set[str] | None = None) -> dict:
+    """Gốc -> các ý theo mạch nói (outline.py) -> vài câu tiêu biểu của ý đó; cộng nhánh Quyết định và Việc cần làm."""
     long_text = len(sentences) >= 60
     max_topics = 8 if long_text else 6
     max_leaves = 4 if long_text else 3
+    if len(sentences) >= TALK_SENTENCES:
+        decisions = [s for s in decisions if _firm_decision(s)]
+        actions = [pair for pair in actions if _firm_action(pair[0], pair[1])]
     shown_decisions = decisions[:6]
     shown_actions = actions[:6]
     special = (1 if shown_decisions else 0) + (1 if shown_actions else 0)
@@ -862,56 +1160,49 @@ def build_mindmap(title: str, labels: dict, sentences: list[Sentence], keywords:
         used.add(s.idx)
     for s, _ in shown_actions:
         used.add(s.idx)
+    root = title or suggest_title(keywords, sentences, names) or labels["meeting"]
     usable = 0
     for s in sentences:
         if s.ntok >= 4 and not s.greeting and not s.repeat:
             usable += 1
+    branches: list[dict] = []
     if usable < 6:
-        max_topics = 0  # ghi chú vài câu: chia chủ đề chỉ làm rối, gom hết vào nhánh "Ý chính"
-    topics: list[tuple[int, dict]] = []
-    for keyword in keywords:
-        if len(topics) >= max_topics:
-            break
-        parts = key_parts.get(keyword)
-        if not parts:
-            continue
-        matches = [s for s in sentences if s.idx not in used and s.ntok >= 4 and not s.greeting and not s.question
-                   and not s.repeat and contains_words(s.words, parts)]
-        if not matches:
-            continue
-        matches.sort(key=lambda s: (-s.score, s.idx))
-        picked = matches[:max_leaves]
-        picked.sort(key=lambda s: s.idx)
-        syllables = keyword.split(" ")
-        leaves = []
-        for s in picked:
-            used.add(s.idx)
-            leaves.append({"title": compress_leaf(clean_sentence(s.text), syllables), "children": []})
-        topics.append((picked[0].idx, {"title": capitalize_first(keyword), "children": leaves}))
-    # các chủ đề xếp theo thứ tự được nhắc tới trong buổi nói
-    topics.sort(key=lambda item: item[0])
-    branches = [branch for _, branch in topics]
-    rest = [s for s in summary if s.idx not in used]
-    if max_topics == 0:
+        # ghi chú vài câu: chia ý chỉ làm rối, gom hết vào nhánh "Ý chính"
         rest = [s for s in sentences if s.idx not in used and s.ntok >= 2 and not s.greeting and not s.repeat]
-    if rest:
-        leaves = []
-        for s in rest[:5]:
-            used.add(s.idx)
-            leaves.append({"title": compress_leaf(clean_sentence(s.text)), "children": []})
-        branches.append({"title": labels["main"], "children": leaves})
+        if rest:
+            branches.append({"title": labels["main"], "children": [_leaf(s) for s in rest[:5]]})
+    else:
+        at_least = 4 if usable >= 40 else (3 if usable >= 14 else 2)
+        for topic in outline(sentences, stats, root, language, names or set(), min(at_least, max_topics), max_topics):
+            part = sentences[topic.start:topic.end]
+            known: set[str] = set()
+            for word in segment(tokenize(root + " " + topic.name))[0]:
+                known.add(word)
+            picked = _pick_leaves(part, used, stats, max_leaves, known)
+            if not picked:
+                # cả ý chỉ toàn quyết định, việc cần làm: vẫn phải có mặt trong sơ đồ
+                picked = _pick_leaves(part, set(), stats, max_leaves, known)
+            if not picked:
+                continue
+            name = topic.name
+            if topic.kind and not topic.given:
+                name = labels[topic.kind]
+            if not name:
+                name = truncate(strip_terminal(clean_sentence(picked[0].text)), 48)
+                picked = picked[1:]
+            syllables = name.lower().split(" ")
+            branches.append({"title": name, "children": [_leaf(s, syllables) for s in picked]})
     if shown_decisions:
-        leaves = [{"title": compress_leaf(strip_decision_prefix(clean_sentence(s.text))), "children": []}
+        leaves = [{"title": _special_label(strip_terminal(strip_decision_prefix(clean_sentence(s.text))), LEAF_CHARS), "children": []}
                   for s in shown_decisions]
         branches.append({"title": labels["decisions"], "children": leaves})
     if shown_actions:
         leaves = []
         for _, item in shown_actions:
             meta = ", ".join([x for x in (item["owner"], item["due"]) if x])
-            label = truncate(item["task"], 60) + ((" (" + meta + ")") if meta else "")
+            label = _special_label(item["task"], 60) + ((" (" + meta + ")") if meta else "")
             leaves.append({"title": label, "children": []})
         branches.append({"title": labels["actions"], "children": leaves})
-    root = title or suggest_title(keywords, sentences) or labels["meeting"]
     return normalize_mindmap({"title": root, "children": branches}, root_title=root)
 
 
@@ -938,7 +1229,7 @@ def title_for(transcript: str, language: str = "vi") -> str:
     lang = resolve_language(language, transcript)
     sentences = analyze_sentences(transcript)
     names = classify(sentences, [])
-    return suggest_title(pick_keywords(keyphrase_stats(sentences), "", lang, 3, names), sentences)
+    return suggest_title(pick_keywords(keyphrase_stats(sentences), "", lang, 3, names), sentences, names)
 
 
 def analyze_heuristic(transcript: str, title: str = "", participants: list[str] | None = None,
@@ -958,8 +1249,7 @@ def analyze_heuristic(transcript: str, title: str = "", participants: list[str] 
     summary = _dedupe([truncate(clean_sentence(s.text), SUMMARY_CHARS) for s in chosen])
     decisions = extract_decisions(sentences)
     actions = extract_action_items(sentences, 12 if len(sentences) >= 60 else 8)
-    mindmap = build_mindmap(title, labels, sentences, keywords, stats.parts, chosen, [s for s, _ in decisions],
-                            actions, style)
+    mindmap = build_mindmap(title, labels, sentences, keywords, stats, [s for s, _ in decisions], actions, style, lang, names)
     return {
         "summary": summary,
         "decisions": [text for _, text in decisions],

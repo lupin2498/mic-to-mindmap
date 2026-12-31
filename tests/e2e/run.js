@@ -392,6 +392,27 @@ step('mindmap: chọn, sửa chữ, thêm, xóa, thu gọn, zoom, xuất SVG và
     return r.left >= c.left && r.right <= c.right && r.top >= c.top && r.bottom <= c.bottom;
   }).length);
   eq(inside, before, 'mọi nút nằm trong khung sau khi vừa khung');
+  // màn rộng: đọc cột bên phải từ trên xuống rồi tới cột bên trái là đúng thứ tự người nói
+  const reading = () => page.evaluate(() => {
+    const middle = document.querySelector('#mindmap .mm-node.root').getBoundingClientRect().left;
+    const branches = Array.from(document.querySelectorAll('#mindmap .mm-node:not(.root)')).filter((n) => n.querySelector(':scope > rect').getAttribute('fill') !== '#ffffff')
+      .map((n) => { const r = n.getBoundingClientRect(); return { left: r.left < middle, y: r.top, name: n.querySelector(':scope > text').textContent }; });
+    return branches.sort((a, b) => a.left - b.left || a.y - b.y).map((b) => (b.left ? 'trái: ' : 'phải: ') + b.name);
+  });
+  const names = (await api('GET', `/api/meetings/${(await findMeeting('Họp mind map')).id}`)).data.analysis.mindmap.children.map((c) => c.title);
+  const placed = await reading();
+  eq(placed, names.map((name, i) => (i < Math.ceil(names.length / 2) ? 'phải: ' : 'trái: ') + name), 'các nhánh xếp theo đúng thứ tự nói');
+  // thêm nhánh mới vào gốc: các nhánh đang có giữ nguyên phía
+  await page.locator('#mindmap .mm-node.root').click();
+  await page.click('#mm-add-child');
+  await page.waitForSelector('.mm-editor');
+  await page.fill('.mm-editor', 'Nhánh thêm');
+  await page.press('.mm-editor', 'Enter');
+  const more = await reading();
+  assert(more.length === placed.length + 1 && placed.every((b) => more.includes(b)), `thêm nhánh không làm nhánh khác đổi phía: ${JSON.stringify(more)}`);
+  await page.locator('#mindmap .mm-node:has-text("Nhánh thêm")').click();
+  await page.click('#mm-delete');
+  eq(await reading(), placed, 'xóa nhánh vừa thêm thì trở lại như cũ');
   await page.locator('#mindmap .mm-node:not(.root)').first().click();
   eq(await page.locator('#mindmap .mm-node.selected').count(), 1, 'nhấp chọn một nút');
   await page.locator('#mindmap .mm-node.selected').dblclick();
@@ -1113,7 +1134,15 @@ step('mindmap-doi-cao: thanh địa chỉ hay bàn phím ảo chỉ đổi chi�
   await page.waitForTimeout(150);
   eq(await transform(), zoomed, 'thanh địa chỉ ẩn đi không làm mất mức phóng to');
   // sửa chữ một nút: bàn phím ảo mở ra (WebView của app co chiều cao lại), ô sửa phải còn nằm đúng chỗ nút
-  await page.locator('#mindmap .mm-node:not(.root)').first().dblclick();
+  const seen = await page.evaluate(() => {      // phóng to rồi thì chỉ một phần sơ đồ còn trong khung: chọn nút đang thấy được
+    const c = document.querySelector('#mindmap').getBoundingClientRect();
+    return Array.from(document.querySelectorAll('#mindmap .mm-node:not(.root)')).findIndex((n) => {
+      const r = n.querySelector(':scope > rect').getBoundingClientRect(), x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+      return x > c.left && x < c.right && r.top > c.top && y < c.bottom;
+    });
+  });
+  assert(seen >= 0, 'phóng to rồi vẫn còn nút trong khung');
+  await page.locator('#mindmap .mm-node:not(.root)').nth(seen).dblclick();
   await page.waitForSelector('.mm-editor');
   const box = () => page.evaluate(() => { const r = document.querySelector('.mm-editor').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; });
   const before = await box();
@@ -1421,6 +1450,99 @@ step('doc-lap-nhap-file: điện thoại nhập bản ghi âm có sẵn → bộ
   eq(await nativeCalls(page, 'fileCancel'), [{ id }], 'dọn file tạm của plugin');
   assert(/754|12:34/.test(await page.textContent('#result-meta')), 'thời lượng của file');
   eq(offOrigin(page), [], 'không gọi mạng');
+});
+
+/* Ba chuyện nói liền nhau, không một câu dẫn: chỉ có quãng nghỉ dài hơn báo hiệu sang ý mới. */
+const TALK = {
+  'Máy pha cà phê': ['máy pha cà phê phải vệ sinh mỗi tối', 'máy pha cà phê cũ hay bị rò nước ở vòi hơi',
+    'vòi hơi của máy pha cà phê cần thay gioăng sáu tháng một lần', 'nước cứng làm máy pha cà phê đóng cặn rất nhanh'],
+  'Nhân viên thu ngân': ['nhân viên thu ngân hay nhầm tiền thừa cho khách', 'mỗi ca làm việc có hai nhân viên thu ngân',
+    'khách phàn nàn khi nhân viên thu ngân tính nhầm hóa đơn', 'hóa đơn in ra phải được nhân viên thu ngân kiểm tra lại'],
+  'Thẻ tích điểm': ['thẻ tích điểm giúp khách quen quay lại thường xuyên', 'khách quen mua mười ly thì thẻ tích điểm tặng một ly',
+    'thẻ tích điểm làm bằng giấy cứng cho rẻ', 'khách quen quên mang thẻ tích điểm thì đọc số điện thoại'],
+};
+/* Sơ đồ đang hiện trên màn hình: các nhánh từ trên xuống, ý con cùng màu viền với nhánh của nó. */
+const drawnMap = (page) => page.evaluate(() => {
+  const nodes = Array.from(document.querySelectorAll('#mindmap .mm-node:not(.root)')).map((n) => {
+    const rect = n.querySelector(':scope > rect');
+    return { y: rect.getBoundingClientRect().top, color: rect.getAttribute('stroke'), leaf: rect.getAttribute('fill') === '#ffffff', text: n.querySelector(':scope > text').textContent };
+  }).sort((a, b) => a.y - b.y);
+  return { root: document.querySelector('#mindmap .mm-node.root > text').textContent,
+    branches: nodes.filter((n) => !n.leaf).map((b) => ({ name: b.text, leaves: nodes.filter((n) => n.leaf && n.color === b.color).map((n) => n.text) })) };
+});
+const paragraphs = (text) => text.trim().split(/\n\n+/).map((p) => p.trim());
+async function checkTalkMap(page) {
+  const kept = paragraphs(await page.inputValue('#edit-transcript'));
+  eq(kept.map((p) => (p.match(/\./g) || []).length), [4, 4, 4], `văn bản lưu lại chia ba đoạn, mỗi đoạn bốn câu: ${JSON.stringify(kept)}`);
+  const map = await drawnMap(page);
+  const topics = map.branches.filter((b) => b.name !== 'Việc cần làm');
+  eq(topics.map((b) => b.name), Object.keys(TALK), `mỗi chuyện một nhánh, đúng thứ tự nói: ${JSON.stringify(map)}`);
+  for (const branch of topics) {
+    const said = TALK[branch.name].join(' ');
+    const strange = branch.leaves.filter((leaf) => !said.includes(leaf.toLowerCase().replace(/…$/, '').split(':')[0].trim()));
+    assert(branch.leaves.length >= 2 && !strange.length, `nhánh "${branch.name}" chỉ có ý của chuyện đó: ${JSON.stringify(branch.leaves)}`);
+  }
+  assert(await noOverflow(page), 'trang kết quả không tràn ngang');
+  return map;
+}
+step('doc-lap-mach-y-noi: đang nói mà nghỉ lâu hơn bình thường → xuống đoạn → mỗi ý một nhánh, đúng thứ tự nói; không đặt tên thì tên bài gồm tên các ý', async (ctx) => {
+  const page = ctx.page = await open(null, PHONE, { speech: 'native' });
+  // đồng hồ chạy nhanh để khỏi chờ thật: __pass(giây)
+  await page.addInitScript(() => { const now = Date.now; let ahead = 0; Date.now = () => now() + ahead; window.__pass = (seconds) => { ahead += seconds * 1000; }; });
+  await page.goto(WWW + '/');
+  await page.waitForSelector('#btn-new-meeting');
+  await page.tap('#btn-record');
+  await until(async () => (await recState(page)) === 'Đang ghi và chuyển thành văn bản…', 'bắt đầu ghi');
+  for (const lines of Object.values(TALK)) {
+    for (const text of lines) {
+      // chữ hiện dần 0,3 giây một từ, ngừng 0,8 giây thì máy chốt câu; câu sau bắt đầu sau 0,4 giây nữa
+      await page.evaluate((said) => {
+        const words = said.split(' ');
+        for (let i = 1; i <= words.length; i++) { window.__pass(0.3); window.__nativeEmit('partial', { text: words.slice(0, i).join(' ') }); }
+        window.__pass(0.8);
+        window.__nativeSay(said);
+        window.__pass(0.4);
+      }, text);
+    }
+    await page.evaluate(() => window.__pass(3));
+  }
+  const live = paragraphs(await page.textContent('#live-transcript'));
+  eq(live.map((p) => p.split(' ').slice(0, 3).join(' ')), ['Máy pha cà', 'Nhân viên thu', 'Thẻ tích điểm'], `đang nói đã xuống đoạn ở chỗ nghỉ lâu: ${JSON.stringify(live)}`);
+  await page.waitForTimeout(1100);
+  await page.tap('#btn-stop');
+  await until(() => page.evaluate(() => document.querySelector('#tab-result').classList.contains('active')
+    && document.querySelector('#result-status').hidden && !document.querySelector('#result-body').hidden), 'tự mở kết quả sau khi dừng', 10000);
+  const map = await checkTalkMap(page);
+  eq(map.root, 'Máy pha cà phê, nhân viên thu ngân, thẻ tích điểm', 'không ai nêu chủ đề chung thì tên bài gồm tên các ý');
+  eq(await page.inputValue('#result-title'), map.root, 'tiêu đề cuộc họp giống gốc sơ đồ');
+});
+
+step('doc-lap-mach-y-file: quãng nghỉ dài trong bản ghi âm có sẵn → xuống đoạn trong văn bản → mỗi ý một nhánh, đúng thứ tự nói', async (ctx) => {
+  const page = ctx.page = await open(WWW + '/', PHONE, { speech: 'native' });
+  await until(() => page.evaluate(() => /ngay trên điện thoại/.test(document.querySelector('#file-note').textContent)), 'sẵn sàng');
+  await page.setInputFiles('#audio-file', { name: 'Chuyện ở quán.m4a', mimeType: 'audio/mp4', buffer: nodeCrypto.randomBytes(5000) });
+  await until(async () => (await nativeCalls(page, 'fileTranscribe')).length === 1, 'gọi plugin nhận dạng file');
+  const id = await page.evaluate(() => window.__native.job.id);
+  // như plugin iOS/Android gửi: từng đoạn kèm vị trí và thời điểm của mỗi từ; nghỉ 1,2 giây giữa hai câu, 4 giây khi sang chuyện khác
+  let at = 1;
+  for (const lines of Object.values(TALK)) {
+    for (const text of lines) {
+      const words = [];
+      let from = 0;
+      for (const word of text.split(' ')) { words.push({ at: from, start: Math.round(at * 100) / 100 }); from += word.length + 1; at += 0.3; }
+      at += 1.2;
+      await page.evaluate((segment) => window.__nativeEmit('fileSegment', segment), { id, text, words, until: at });
+    }
+    at += 2.8;
+  }
+  await until(async () => /làm bằng giấy cứng/.test(await page.textContent('#live-transcript')), 'văn bản hiện dần');
+  const live = paragraphs(await page.textContent('#live-transcript'));
+  eq(live.map((p) => p.split(' ').slice(0, 3).join(' ')), ['Máy pha cà', 'Nhân viên thu', 'Thẻ tích điểm'], `xuống đoạn đúng chỗ nghỉ dài: ${JSON.stringify(live)}`);
+  assert(await noOverflow(page), 'màn hình đang chuyển không tràn ngang');
+  await page.screenshot({ path: path.join(OUT, 'mach-y-dang-chuyen.png'), fullPage: true });
+  await page.evaluate(() => window.__nativeFileDone(''));
+  await waitResult(page, 'Chuyện ở quán');
+  eq((await checkTalkMap(page)).root, 'Chuyện ở quán', 'gốc sơ đồ là tên file');
 });
 
 step('doc-lap-nhap-file-loi: máy không hỗ trợ, plugin báo lỗi, lỗi giữa chừng, hủy: báo rõ và không mất phần đã có', async (ctx) => {

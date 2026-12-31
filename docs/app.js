@@ -61,10 +61,11 @@
 
   // ---------------------------------------------------------------- state
   /* capture: bản ghi vừa dừng (hoặc file vừa chọn) chưa xử lý xong: {blob, ext, duration, text}.
-     live: văn bản đang nhận dạng trong lúc nói: các câu đã chốt + phần đang nói dở. */
+     live: văn bản đang nhận dạng trong lúc nói: các câu đã chốt [câu, số giây nghỉ trước nó] + phần đang nói dở. */
+  const newLive = () => ({ finals: [], interim: '', text: '', joined: 0 });      // text: joined câu đầu nối lại, xem liveText()
   const state = {
     meetings: [], current: null, health: null, capture: null, rating: 0, mindmap: null, liveMap: null,
-    live: { finals: [], interim: '' }, audioUrl: '',
+    live: newLive(), audioUrl: '',
   };
 
   // ---------------------------------------------------------------- utils
@@ -386,8 +387,23 @@
   });
 
   // ------------------------------------------------- văn bản trực tiếp khi nói
+  /* Các câu đã chốt, nối thành bản ghi. Chỗ người nói nghỉ lâu hơn thường thành dấu xuống dòng: sơ đồ tư duy tách ý ở đó. */
   function liveText() {
-    return state.live.finals.join(' ');
+    const live = state.live;
+    if (live.joined !== live.finals.length) {
+      live.text = engine ? engine.joinUtterances(live.finals) : live.finals.map((item) => item[0]).join(' ');
+      live.joined = live.finals.length;
+    }
+    return live.text;
+  }
+  function addFinal(text, gap) {
+    const sentence = speech.formatUtterance(text);
+    if (!sentence) return false;
+    state.live.finals.push([sentence, Number(gap) || 0]);
+    state.live.interim = '';
+    renderLive();
+    scheduleLiveAnalysis();
+    return true;
   }
   function renderLive() {
     const box = $('#live-transcript');
@@ -437,7 +453,7 @@
     clearTimeout(liveTimer);
     liveTimer = null;
     liveShown = '';
-    state.live = { finals: [], interim: '' };
+    state.live = newLive();
     $('#live-transcript').hidden = true;
     $('#live-transcript').textContent = '';
     $('#live-preview').hidden = true;
@@ -556,15 +572,7 @@
         if (text) rec.level = Math.max(rec.level, 0.55);
         renderLive();
       },
-      onFinal: (text) => {
-        if (rec.speech !== session) return;
-        const sentence = speech.formatUtterance(text);
-        if (!sentence) return;
-        state.live.finals.push(sentence);
-        state.live.interim = '';
-        renderLive();
-        scheduleLiveAnalysis();
-      },
+      onFinal: (text, gap) => { if (rec.speech === session) addFinal(text, gap); },
       onLevel: (value) => { if (rec.speech === session) rec.level = value; },
       // bộ nhận dạng trong trang: đã bấm dừng nhưng còn phần chưa kịp nhận dạng
       onProgress: (progress) => {
@@ -897,16 +905,7 @@
         state.live.interim = text;
         renderLive();
       },
-      onFinal: (text) => {
-        if (fileJob !== current) return;
-        const sentence = speech.formatUtterance(text);
-        if (!sentence) return;
-        state.live.finals.push(sentence);
-        state.live.interim = '';
-        renderLive();
-        scheduleLiveAnalysis();
-        showFileProgress();
-      },
+      onFinal: (text, gap) => { if (fileJob === current && addFinal(text, gap)) showFileProgress(); },
       onProgress: (progress) => { if (fileJob === current) showFileProgress(progress); },
     });
     // nav: chuyển file có thể mất nhiều phút; người dùng mở cuộc họp khác trong lúc đó thì xong cũng không kéo họ đi

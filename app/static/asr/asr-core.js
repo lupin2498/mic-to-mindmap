@@ -5,7 +5,7 @@
    - fbank:      80 dải mel log, giống hệt kaldi-native-fbank mà mô hình được huấn luyện cùng;
    - Segmenter:  cắt dòng âm thanh thành đoạn ngắn ở chỗ người nói ngừng, không bỏ sót đoạn nào có tiếng;
    - decodeGreedy: giải mã transducer (encoder / decoder / joiner do nơi gọi chạy);
-   - Tokenizer, Sentences: ghép mảnh từ thành từ, thành câu theo quãng ngừng. */
+   - Tokenizer:  ghép mảnh từ thành từ (từ thành câu: ../sentences.js). */
 (function (root) {
   'use strict';
   const RATE = 16000;
@@ -179,9 +179,12 @@
   const HISTORY = 1000;            // khung 10 ms dùng để ước lượng mức ồn nền và mức tiếng nói (10 giây)
   const LEAD = 30;                 // khung im lặng giữ lại trước tiếng nói đầu tiên của đoạn
   const DEAD_DB = -70;             // nhỏ hơn mức này là im lặng tuyệt đối
+  const SILENT = 30;               // im lặng từ chừng này khung thì chắc chắn người nói đang nghỉ
+  const BLIP = 12;                 // tiếng ngắn hơn chừng này khung nằm giữa quãng nghỉ là tiếng động, không phải một từ
 
   /* Nhận âm thanh 16 kHz từng khúc, trả về các đoạn đã khép. Đoạn: {samples, start (giây), pause (giây im lặng sau
-     đoạn, 0 = bị cắt giữa chừng vì quá dài)}. Chỉ bỏ phần im lặng ở đầu đoạn, mọi thứ có tiếng đều được giữ. */
+     đoạn, 0 = bị cắt giữa chừng vì quá dài), rests (các quãng nghỉ trước tiếng nói trong đoạn: [từ, tới], giây tính từ đầu
+     đoạn)}. Chỉ bỏ phần im lặng ở đầu đoạn, mọi thứ có tiếng đều được giữ. */
   class Segmenter {
     constructor() {
       this.parts = [];             // khúc âm thanh của đoạn đang mở
@@ -189,6 +192,7 @@
       this.position = 0;           // số mẫu đã nhận từ đầu dòng
       this.rest = new Float32Array(0);
       this.levels = [];            // mức (dB, đã làm mượt) từng khung của đoạn đang mở
+      this.calm = [];              // khung đó có im lặng không, xét theo ngưỡng ngay lúc ấy
       this.recent = [];            // năng lượng thô 5 khung gần nhất
       this.history = [];
       this.floor = -60;
@@ -230,6 +234,7 @@
       this.length += HOP;
       this.position += HOP;
       this.levels.push(level);
+      this.calm.push(level < this.quiet);
       if (!this.heard) {
         if (level > Math.max(this.floor + 4, DEAD_DB)) this.heard = true;
         else if (this.parts.length > LEAD) this.dropLead(this.parts.length - LEAD);
@@ -258,6 +263,7 @@
     dropLead(frames) {
       this.parts.splice(0, frames);
       this.levels.splice(0, frames);
+      this.calm.splice(0, frames);
       this.length -= frames * HOP;
     }
     join(parts) {
@@ -269,12 +275,32 @@
     cut(frame, pause) {
       const start = (this.position - this.length) / RATE;
       const head = this.parts.slice(0, frame);
+      const rests = this.rests(frame);
       this.parts = this.parts.slice(frame);
       this.levels = this.levels.slice(frame);
+      this.calm = this.calm.slice(frame);
       this.length = this.parts.length * HOP;
       this.quietRun = Math.min(this.quietRun, this.parts.length);
       this.heard = pause === 0;                    // cắt giữa lời nói: đoạn sau đang có tiếng sẵn
-      if (head.length) this.closed.push({ samples: this.join(head), start, pause });
+      if (head.length) this.closed.push({ samples: this.join(head), start, pause, rests });
+    }
+    /* Các quãng nghỉ có tiếng nói theo sau trong `frames` khung đầu của đoạn đang mở. */
+    rests(frames) {
+      const out = [];
+      let from = -1, quiet = 0, loud = 0;
+      for (let i = 0; i < frames; i++) {
+        if (this.calm[i]) {
+          if (from < 0) { from = i; quiet = 0; }
+          quiet += 1;
+          loud = 0;
+        } else if (from >= 0 && ++loud === BLIP) {
+          const to = i - BLIP + 1;
+          if (quiet >= SILENT && quiet * 5 >= (to - from) * 4) out.push([from / 100, to / 100]);
+          from = -1;
+          loud = 0;
+        }
+      }
+      return out;
     }
     /* Đoạn đang mở (để hiện chữ tạm trong lúc nói); null nếu chưa có tiếng. */
     open() {
@@ -292,6 +318,7 @@
       if (this.heard && this.parts.length) this.cut(this.parts.length, 1);
       this.parts = [];
       this.levels = [];
+      this.calm = [];
       this.length = 0;
       this.quietRun = 0;
       this.heard = false;
@@ -320,7 +347,7 @@
     return out;
   }
 
-  // ------------------------------------------------------------ mảnh từ -> từ -> câu
+  // ------------------------------------------------------------------ mảnh từ -> từ
   /* tokens.txt: mỗi dòng "<mảnh> <số>". "▁" ở đầu mảnh là bắt đầu một từ mới. */
   class Tokenizer {
     constructor(text) {
@@ -346,64 +373,15 @@
     }
   }
 
-  /* Người nói còn ngập ngừng giữa câu, nhất là trước từ khó, nên chỉ nhìn quãng ngừng thì câu bị xé vụn. Quãng ngừng cần
-     có để coi là hết câu (giây giữa đầu hai từ liền nhau, đã gồm độ dài của từ trước) còn tùy: câu mới có vài từ thì
-     phải ngừng lâu, câu đã dài thì ngừng ngắn cũng được; đang dở ở từ nối ("của", "là", "để"...) hoặc từ sau là từ
-     không mấy khi mở đầu câu ("lên", "được", "này"...) thì chưa phải hết câu; vừa nói "ạ", "nhé" thì gần như chắc là hết;
-     người nói chậm thì mọi quãng đều dài ra. Các danh sách từ chọn theo số lần mở đầu/kết thúc câu trong văn bản thật. */
-  const GAP_BY_WORDS = [[5, 1.8], [8, 1.2], [20, 1], [35, 0.8], [50, 0.55], [Infinity, 0.35]];
-  const list = (text) => new Set(text.split(' '));
-  const AFTER = [                  // từ trước quãng ngừng -> cộng thêm (giây)
-    [list('và với của là thì mà để vì nên nếu khi do bởi tại từ cho trong bằng theo như hoặc rằng các những một mỗi mọi từng cái con chiếc '
-      + 'bị được đã đang sẽ cần phải muốn không chưa rất cũng vẫn đều nhưng sự cuộc việc phần ngày tháng năm quý lúc thứ khoảng gần ở ừ ờ à ừm'), 1],
-    [list('về có chỉ trên dưới ngoài quá hơn còn trước sau giữa đến tới anh chị em ông bà cô chú bạn cách'), 0.5],
-  ];
-  const BEFORE = [                 // từ sau quãng ngừng -> cộng thêm (giây)
-    [list('của là được bị hơn nhất này kia ấy nữa hoặc lại rằng nhau cũng lên xuống ra đều bởi thì thứ'), 1.2],
-    [list('và với mà để cho như nên nơi vì về trong bằng hay sẽ đã đang tại từ đến tới theo qua vào cùng vẫn rất lớn mới do khi trên'), 0.5],
-  ];
-  const CLOSING = list('ạ nhé nha nhỉ nhá');
-  const extra = (table, word) => { const row = table.find((item) => item[0].has(word)); return row ? row[1] : 0; };
-  const USUAL_GAP = 0.28;          // nhịp nói thường: giây giữa đầu hai từ
-  const MAX_WORDS = 60;            // nói đều đều không nghỉ: tới đây thì chốt, dù ở đâu
-  class Sentences {
-    constructor(emit) {
-      this.emit = emit;
-      this.words = [];
-      this.gaps = [];              // các quãng gần đây, để biết người này nói nhanh hay chậm
-    }
-    limit(next) {
-      const count = this.words.length;
-      if (count >= MAX_WORDS) return 0;
-      const last = this.words[count - 1].text;
-      let seconds = GAP_BY_WORDS.find((row) => count < row[0])[1];
-      if (CLOSING.has(last)) seconds *= 0.5;
-      else if (count < 35) seconds += extra(AFTER, last) + extra(BEFORE, next);
-      const sorted = this.gaps.slice().sort((x, y) => x - y);
-      const pace = sorted.length >= 10 ? sorted[sorted.length >> 1] / USUAL_GAP : 1;
-      return seconds * Math.min(1.8, Math.max(0.8, pace));
-    }
-    /* words: từ của một đoạn, start: giây bắt đầu đoạn, until: chắc chắn chưa có từ nào khác cho tới giây này. */
-    add(words, start, until) {
-      for (const word of words) {
-        const at = start + word.start;
-        if (this.words.length) {
-          const gap = at - this.words[this.words.length - 1].at;
-          if (gap >= this.limit(word.text)) this.end();
-          if (gap < 1) this.gaps.push(gap);
-          if (this.gaps.length > 40) this.gaps.shift();
-        }
-        this.words.push({ text: word.text, at });
-      }
-      // đã ngừng đủ lâu: chốt luôn, khỏi chờ từ tiếp theo
-      if (this.words.length && until - this.words[this.words.length - 1].at >= this.limit('')) this.end();
-    }
-    pending() { return this.words.map((word) => word.text).join(' '); }
-    end() {
-      const text = this.pending();
-      this.words = [];
-      if (text) this.emit(text);
-    }
+  /* Mô hình nghe trọn đoạn rồi mới viết nên hay đặt từ đầu tiên sau quãng nghỉ vào ngay lúc bắt đầu nghỉ: quãng nghỉ bị tính hụt,
+     từ đó còn dính vào câu trước ("...như trước kia cà. Ri có thể..."). Không từ nào bắt đầu trong lúc im lặng: dời nó tới lúc có
+     tiếng trở lại. Vừa hết tiếng (LATE giây) thì vẫn có thể là từ vừa nói được viết hơi trễ, để yên. */
+  const LATE = 0.25;
+  function settleWords(words, rests) {
+    return words.map((word) => {
+      const rest = rests.find(([from, to]) => word.start >= from && word.start < to);
+      return rest && (rest[0] === 0 || word.start - rest[0] >= LATE) ? { text: word.text, start: rest[1] } : word;
+    });
   }
 
   function toInt16(samples) {
@@ -417,7 +395,7 @@
     return out;
   }
 
-  const api = { RATE, MELS, FRAME_SECONDS, MAX_SEGMENT, Resampler, fbank, Segmenter, decodeGreedy, Tokenizer, Sentences, toInt16, toFloat32 };
+  const api = { RATE, MELS, FRAME_SECONDS, MAX_SEGMENT, Resampler, fbank, Segmenter, decodeGreedy, Tokenizer, settleWords, toInt16, toFloat32 };
   root.M2MAsrCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

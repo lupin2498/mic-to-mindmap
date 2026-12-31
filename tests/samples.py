@@ -86,3 +86,50 @@ SAMPLES["vi_speech_run_on"] = dict(title="", participants=["Tuấn", "Hà"], lan
     "tuần sau còn chị hà thì gửi thư mời cho khách trước ngày 20 tháng 11 nhé chốt lại là ngân sách 200 triệu ok mọi người "
     "ok vậy thống nhất là mình sẽ không làm tính năng chat nữa bình ơi em phụ trách viết tài liệu hướng dẫn nhé hạn là cuối "
     "tuần này còn lại thì để tuần sau họp tiếp"))
+
+# Bài nói một người, ghi bằng bộ nhận dạng riêng của app: không dấu phẩy, số đọc bằng chữ, quãng dừng dài thành xuống dòng
+# (lâu hơn thường) và dòng trống (rất lâu). Có cả chỗ dừng lâu giữa một ý và chỗ sang ý mà không dừng.
+SAMPLES["vi_talk"] = dict(title="", participants=[], language="vi", text=(
+    "Xin chào các bạn. Hôm nay mình sẽ chia sẻ kinh nghiệm mở quán cà phê nhỏ cho người mới bắt đầu. "
+    "Mình đã mở hai quán cà phê trong ba năm vừa rồi nên cũng có khá nhiều chuyện để kể.\n\n"
+    "Đầu tiên là về việc chọn mặt bằng. Mặt bằng tốt không phải là mặt bằng rẻ nhất mà là chỗ có nhiều người đi bộ qua lại. "
+    "Mình từng thuê một mặt bằng trong hẻm vì giá thuê rẻ và ba tháng đầu quán gần như không có khách.\n"
+    "Khi đi xem mặt bằng các bạn nên đứng đếm số người đi qua vào buổi sáng và buổi chiều. "
+    "Giá thuê không nên vượt quá mười lăm phần trăm doanh thu dự kiến. "
+    "Hợp đồng thuê mặt bằng thì nên ký ít nhất ba năm để không bị tăng giá giữa chừng.\n\n"
+    "Tiếp theo là chi phí đầu tư ban đầu. Quán của mình rộng khoảng bốn mươi mét vuông và chi phí hết ba trăm năm mươi triệu. "
+    "Trong đó máy pha cà phê chiếm gần một trăm triệu. Bàn ghế với quầy bar hết khoảng tám mươi triệu. "
+    "Các bạn có thể mua máy pha cà phê cũ để giảm chi phí đầu tư. "
+    "Nhưng mà phải nhờ thợ kiểm tra máy trước khi mua.\n"
+    "Ngoài ra phải để dành một khoản dự phòng đủ trả chi phí cho sáu tháng đầu. "
+    "Còn về nhân viên pha chế thì mình tuyển hai bạn sinh viên làm theo ca. "
+    "Nhân viên pha chế cần được đào tạo ít nhất hai tuần trước ngày khai trương. "
+    "Mình viết công thức từng món ra giấy để ai pha cũng ra cùng một vị.\n\n"
+    "Lương nhân viên thì mình trả theo giờ và có thưởng theo doanh thu cuối tháng. "
+    "Nhân viên nghỉ việc nhiều nhất là vào dịp thi học kỳ nên các bạn phải tuyển dư một người.\n\n"
+    "Vậy thì làm thế nào để khách hàng quay lại quán. Khách hàng quay lại vì đồ uống ngon và vì được nhớ tên. "
+    "Mình làm thẻ tích điểm mua mười ly tặng một ly. "
+    "Thẻ tích điểm giúp lượng khách quen tăng gấp đôi sau bốn tháng.\n"
+    "Khách quen còn giới thiệu thêm bạn bè đến quán.\n\n"
+    "Phần cuối cùng là những sai lầm mình đã gặp. "
+    "Sai lầm thứ nhất là mở quán vào mùa mưa nên khách rất ít. "
+    "Sai lầm thứ hai là làm thực đơn quá dài khiến nguyên liệu bị hỏng nhiều. "
+    "Sai lầm thứ ba là không ghi chép sổ sách nên cuối tháng không biết lời hay lỗ.\n\n"
+    "Tóm lại là các bạn hãy chọn mặt bằng thật kỹ và giữ chi phí ở mức thấp. "
+    "Cảm ơn các bạn đã lắng nghe và hẹn gặp lại trong video sau."))
+
+SAMPLES["en_talk"] = dict(title="", participants=[], language="en", text=(
+    "Hi everyone, welcome back. Today I want to talk about growing tomatoes on a small balcony. "
+    "I have been growing tomatoes on my balcony for six summers now.\n\n"
+    "Let's start with choosing the right pots. A tomato plant needs a pot that holds at least twenty litres of soil. "
+    "Small pots dry out in a single afternoon and the roots overheat. Pots made of fabric let the roots breathe.\n"
+    "Every pot must have drainage holes or the roots will rot.\n\n"
+    "Next, let's talk about watering. Tomatoes want deep watering every morning and not a little sip every hour. "
+    "Uneven watering makes the fruit crack and gives it black spots at the bottom. "
+    "I use a cheap timer for watering when I travel. Mulch on top of the soil cuts watering by half.\n\n"
+    "Moving on to fertilizer. Young plants need nitrogen for the leaves. "
+    "Once the flowers appear, switch to a fertilizer with more potassium. Too much fertilizer gives you huge leaves and no fruit. "
+    "So feed the plants every two weeks and stop there.\n\n"
+    "The last thing is dealing with pests. Aphids hide under the leaves and suck the sap. "
+    "A spray of water with a drop of soap kills most aphids. Whiteflies hate basil, so plant basil next to the tomatoes.\n\n"
+    "To sum up, pick big pots, water deeply and do not overfeed. Thanks for watching and see you next time."))

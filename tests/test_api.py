@@ -249,7 +249,7 @@ def test_summary_size_follows_what_the_user_keeps(client):
 
     first = analyze("Họp dự án 1")
     assert first["status"] == "done" and len(first["analysis"]["summary"]) == 7
-    assert len(first["analysis"]["mindmap"]["children"]) == 8
+    assert len(first["analysis"]["mindmap"]["children"]) == 7
     kept = first["analysis"]["summary"][:3]
     tree = dict(first["analysis"]["mindmap"], children=first["analysis"]["mindmap"]["children"][:4])
     client.put(f"/api/meetings/{first['id']}/analysis", json={"summary": kept, "mindmap": tree})
@@ -282,6 +282,12 @@ def test_imported_recording_recognized_on_the_device(client):
     assert audio.status_code == 200 and audio.content == b"#!AMR\nfake"
     path, _ = client.app.state.db.get_meeting_audio_path(mid)
     assert path.endswith(".amr")
+    # dấu xuống dòng trong bản ghi (chỗ người nói nghỉ lâu) còn nguyên; mở ra lưu lại mà không sửa gì thì không phải là "đã sửa"
+    paused = "Doanh thu quý ba tăng 12%.\n\nVề nhân sự thì chị Lan sẽ tuyển thêm hai bạn."
+    client.post(f"/api/meetings/{mid}/audio", files={"audio": ("a.m4a", io.BytesIO(b"m4a"), "audio/mp4")},
+                data={"live_transcript": paused.replace("\n", "\r\n"), "transcript_source": "file"})     # trình duyệt gửi form thì đổi \n thành \r\n
+    assert client.get(f"/api/meetings/{mid}").json()["transcript"] == paused
+    assert client.put(f"/api/meetings/{mid}/transcript", json={"transcript": paused}).json()["transcript_source"] == "file"
     # nguồn lạ thì coi như nhận dạng lúc nói, không tin nhãn tùy ý từ ngoài
     other = client.post("/api/meetings", json={"title": "Nguồn lạ"}).json()
     resp = client.post(f"/api/meetings/{other['id']}/audio", files={"audio": ("a.m4a", io.BytesIO(b"m4a"), "audio/mp4")},

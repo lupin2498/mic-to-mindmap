@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import org.junit.Before;
@@ -58,8 +59,8 @@ public class FileSessionTest {
             }
 
             @Override
-            public void segment(String text) {
-                log.add("segment " + text);
+            public void segment(String text, WordTimes words) {
+                log.add("segment " + text + (words == null ? "" : " @" + Arrays.toString(words.start)));
             }
 
             @Override
@@ -135,10 +136,10 @@ public class FileSessionTest {
         session.onActivity();
         pumpWell(200_000);
         session.onPartial("hôm nay chúng ta");
-        session.onSegment("hôm nay chúng ta họp về kế hoạch quý bốn");
+        session.onSegment("hôm nay chúng ta họp về kế hoạch quý bốn", null);
         pumpWell(1_920_000);
         session.onPumpFinished(true);
-        session.onSegment("chị lan sẽ gửi báo cáo");
+        session.onSegment("chị lan sẽ gửi báo cáo", null);
         session.onEndOfSegmentedSession();
         assertEquals(list("progress 10", "partial hôm nay chúng ta", "segment hôm nay chúng ta họp về kế hoạch quý bốn",
             "progress 100", "segment chị lan sẽ gửi báo cáo", "close", "close", "progress 100",
@@ -170,7 +171,7 @@ public class FileSessionTest {
         session.start(-1);   // không biết thời lượng: không báo tiến trình
         take();
         pumpWell(150_000);
-        session.onResults("câu thứ nhất");             // dừng sau câu đầu dù file còn
+        session.onResults("câu thứ nhất", null);             // dừng sau câu đầu dù file còn
         assertEquals(list("segment câu thứ nhất", "close"), take());
         advance(FileSession.RESTART_DELAY_MS);
         assertEquals("mở phiên mới đọc tiếp", list("open"), take());
@@ -180,8 +181,40 @@ public class FileSessionTest {
         assertEquals(list("close", "open"), take());
         pumpWell(300_000);
         session.onPumpFinished(true);
-        session.onResults("câu cuối");
+        session.onResults("câu cuối", null);
         assertEquals(list("segment câu cuối", "close", "close", "progress 100", "done câu thứ nhất câu cuối"), take());
+    }
+
+    /** Bộ nhận dạng tính mốc từ đầu phiên của nó; ra ngoài phải là giây trong file. */
+    @Test
+    public void wordTimesAreMovedToTheirPlaceInTheFile() {
+        session.start(-1);
+        take();
+        session.onPumped(256_000, 8_000_000L);
+        session.onResults("câu thứ nhất", words("câu thứ nhất", 100L, 400L, 700L));
+        assertEquals(list("segment câu thứ nhất @[0.1, 0.4, 0.7]", "close"), take());
+        advance(FileSession.RESTART_DELAY_MS);
+        take();
+        session.onPumped(256_000, 16_000_000L);
+        session.onSegment("câu thứ hai", words("câu thứ hai", 500L, 1_000L, 1_500L));
+        session.onSegment("không có mốc", null);
+        assertEquals("phiên thứ hai đọc từ giây thứ 8 của file",
+            list("segment câu thứ hai @[8.5, 9.0, 9.5]", "segment không có mốc"), take());
+        // đổi dịch vụ là đọc lại từ đầu file
+        setUp();
+        spareServices = 1;
+        session.start(-1);
+        session.onPumped(256_000, 8_000_000L);
+        session.onError(FileSession.ERROR_LANGUAGE_NOT_SUPPORTED);
+        advance(FileSession.RESTART_DELAY_MS);
+        take();
+        session.onPumped(256_000, 8_000_000L);
+        session.onSegment("bắt đầu lại", words("bắt đầu lại", 250L, 500L, 750L));
+        assertEquals(list("segment bắt đầu lại @[0.25, 0.5, 0.75]"), take());
+    }
+
+    private static WordTimes words(String text, Long... millis) {
+        return WordTimes.locate(text, Arrays.asList(text.split(" ")), Arrays.asList(millis));
     }
 
     @Test
@@ -198,7 +231,7 @@ public class FileSessionTest {
         pumpWell(400_000);
         advance(FileSession.CONSUME_CHECK_MS);
         assertEquals("dịch vụ này đọc được: không bị bỏ", list("progress 21"), take());
-        session.onSegment("dịch vụ thứ hai chạy được");
+        session.onSegment("dịch vụ thứ hai chạy được", null);
         session.onPumpFinished(true);
         session.onEndOfSegmentedSession();
         assertEquals(list("segment dịch vụ thứ hai chạy được", "close", "close", "done dịch vụ thứ hai chạy được"), takeQuiet());
@@ -252,7 +285,7 @@ public class FileSessionTest {
         advance(FileSession.RESTART_DELAY_MS);
         assertEquals(list("close", "close", "nextService", "open"), take());
         pumpWell(200_000);
-        session.onSegment("đã ra chữ");
+        session.onSegment("đã ra chữ", null);
         session.onError(FileSession.ERROR_LANGUAGE_NOT_SUPPORTED);
         assertEquals("đã ra chữ thì đổi dịch vụ sẽ lặp lại chữ: báo lỗi, giữ phần đã có",
             list("segment đã ra chữ", "close", "close", "close", "error language | đã ra chữ"), takeQuiet());
@@ -263,7 +296,7 @@ public class FileSessionTest {
         session.start(60_000_000L);
         take();
         pumpWell(200_000);
-        session.onSegment("phần đầu");
+        session.onSegment("phần đầu", null);
         session.onError(FileSession.ERROR_NETWORK);
         advance(FileSession.RETRY_DELAY_MS);
         session.onError(FileSession.ERROR_SERVER);
@@ -287,12 +320,12 @@ public class FileSessionTest {
         take();
         pumpWell(320_000);
         session.onPumpFinished(true);
-        session.onSegment("đoạn một");
+        session.onSegment("đoạn một", null);
         advance(FileSession.IDLE_AFTER_END_MS - 1);
         session.onActivity();                              // còn đang xử lý phần cuối
         advance(FileSession.IDLE_AFTER_END_MS);
         assertTrue(session.isRunning());
-        session.onSegment("đoạn hai");
+        session.onSegment("đoạn hai", null);
         advance(FileSession.IDLE_AFTER_END_MS * 2);        // không bao giờ báo hết: thôi chờ
         assertFalse(session.isRunning());
         List<String> lines = takeQuiet();
@@ -304,7 +337,7 @@ public class FileSessionTest {
         session.start(60_000_000L);
         take();
         pumpWell(200_000);
-        session.onSegment("được một câu");
+        session.onSegment("được một câu", null);
         advance(FileSession.STALL_TIMEOUT_MS * 2);        // không đọc thêm, không ra chữ (phát hiện trong 45-90 giây)
         advance(FileSession.RESTART_DELAY_MS);
         assertEquals(list("segment được một câu", "close", "open"), takeQuiet());
@@ -325,7 +358,7 @@ public class FileSessionTest {
         log.clear();
         session.start(-1);
         pumpWell(200_000);
-        session.onSegment("phần đọc được");
+        session.onSegment("phần đọc được", null);
         session.onSourceFailed();   // hỏng giữa file
         assertEquals(list("open", "segment phần đọc được", "close", "error unknown | phần đọc được"), takeQuiet());
     }
@@ -334,12 +367,12 @@ public class FileSessionTest {
     public void cancelStopsEverythingAndIgnoresLateSignals() {
         session.start(60_000_000L);
         pumpWell(200_000);
-        session.onSegment("đang dở");
+        session.onSegment("đang dở", null);
         take();
         session.cancel();
         assertEquals(list("close", "error cancelled | đang dở"), take());
-        session.onSegment("về muộn");
-        session.onResults("về muộn");
+        session.onSegment("về muộn", null);
+        session.onResults("về muộn", null);
         session.onError(FileSession.ERROR_CLIENT);
         session.onEndOfSegmentedSession();
         advance(10 * 60_000);

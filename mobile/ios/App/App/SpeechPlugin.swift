@@ -18,7 +18,8 @@ import UIKit
 ///
 /// Nhận dạng từ file ghi âm có sẵn (xem FileTranscriptionJob): fileSupport(), fileBegin({name, size}) -> {id},
 /// fileChunk({id, data: base64}), fileTranscribe({id, language}) -> {text, duration}, fileCancel({id}).
-/// Sự kiện "fileProgress" {id, value}, "filePartial" {id, text}, "fileSegment" {id, text}.
+/// Sự kiện "fileProgress" {id, value}, "filePartial" {id, text}, "fileSegment" {id, text, words, until}: words là mốc từng
+/// từ [{at: vị trí trong text, start: giây từ đầu file}], until là giây mà file đã được nhận dạng tới.
 @objc(SpeechPlugin)
 public class SpeechPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "SpeechPlugin"
@@ -243,8 +244,11 @@ public class SpeechPlugin: CAPPlugin, CAPBridgedPlugin {
         job.onPartial = { [weak self] text in
             DispatchQueue.main.async { self?.notifyListeners("filePartial", data: ["id": id, "text": text]) }
         }
-        job.onSegment = { [weak self] text in
-            DispatchQueue.main.async { self?.notifyListeners("fileSegment", data: ["id": id, "text": text]) }
+        job.onSegment = { [weak self] segment, start, until in
+            let words: [[String: Any]] = segment.words.map { ["at": $0.at, "start": start + $0.start] }
+            DispatchQueue.main.async {
+                self?.notifyListeners("fileSegment", data: ["id": id, "text": segment.text, "words": words, "until": until])
+            }
         }
         job.onProgress = { [weak self] value in
             DispatchQueue.main.async { self?.notifyListeners("fileProgress", data: ["id": id, "value": value]) }
@@ -600,8 +604,26 @@ final class FileTranscriptionJob {
         case failure(String, String)
     }
 
+    /// Văn bản của một lượt nhận dạng kèm mốc từng từ: vị trí trong văn bản (đơn vị UTF-16, như chuỗi của JavaScript) và số
+    /// giây từ đầu lượt tới lúc nói từ đó. Giao diện web dựa vào mốc để biết người nói nghỉ ở đâu.
+    struct Transcript {
+        var text = ""
+        var words: [(at: Int, start: Double)] = []
+
+        init() {}
+
+        init(_ transcription: SFTranscription) {
+            text = transcription.formattedString
+            words = transcription.segments.map { (at: $0.substringRange.location, start: $0.timestamp) }
+        }
+
+        var isEmpty: Bool {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     private enum WindowResult {
-        case text(String)
+        case text(Transcript)
         case cancelled
         case failed(String, String)
     }
@@ -609,13 +631,13 @@ final class FileTranscriptionJob {
     /// Kết quả của một lượt nhận dạng, ghi từ hàng đợi của bộ nhận dạng, đọc từ hàng đợi của việc này.
     private final class ResultBox {
         private let lock = NSLock()
-        private var text = ""
+        private var transcript = Transcript()
         private var error: Error?
         private var done = false
 
-        func update(_ value: String) {
+        func update(_ value: Transcript) {
             lock.lock()
-            text = value
+            transcript = value
             lock.unlock()
         }
 
@@ -636,10 +658,10 @@ final class FileTranscriptionJob {
             return true
         }
 
-        func snapshot() -> (String, Error?) {
+        func snapshot() -> (Transcript, Error?) {
             lock.lock()
             defer { lock.unlock() }
-            return (text, error)
+            return (transcript, error)
         }
     }
 
@@ -651,7 +673,8 @@ final class FileTranscriptionJob {
 
     let id: String
     var onPartial: ((String) -> Void)?
-    var onSegment: ((String) -> Void)?
+    /// (đoạn vừa nhận dạng, giây bắt đầu đoạn trong file, giây kết thúc)
+    var onSegment: ((Transcript, Double, Double) -> Void)?
     var onProgress: ((Double) -> Void)?
 
     private let url: URL
@@ -728,11 +751,11 @@ final class FileTranscriptionJob {
             let isLast = position + AVAudioFramePosition(window.frameLength) >= total
             let cut = isLast ? window.frameLength : quietestCut(window)
             switch recognizeWindow(window, frames: cut, onDevice: onDevice) {
-            case .text(let text):
+            case .text(let segment):
                 failures = 0
-                if !text.isEmpty {
-                    texts.append(text)
-                    onSegment?(text)
+                if !segment.isEmpty {
+                    texts.append(segment.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                    onSegment?(segment, Double(position) / rate, Double(position + AVAudioFramePosition(cut)) / rate)
                 }
             case .cancelled:
                 return .failure("cancelled", "Đã hủy")
@@ -813,14 +836,14 @@ final class FileTranscriptionJob {
         wake = done
         let running = recognizer.recognitionTask(with: request) { [weak self] result, error in
             if let result = result {
-                let text = result.bestTranscription.formattedString
-                box.update(text)
+                let transcript = Transcript(result.bestTranscription)
+                box.update(transcript)
                 if result.isFinal {
                     if box.markDone() {
                         done.signal()
                     }
                 } else {
-                    self?.onPartial?(text)
+                    self?.onPartial?(transcript.text)
                 }
             }
             if let error = error {
@@ -854,24 +877,23 @@ final class FileTranscriptionJob {
             running.cancel()
             return .cancelled
         }
-        let (text, error) = box.snapshot()
-        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (transcript, error) = box.snapshot()
         if waited == .timedOut {
             running.cancel()
-            return clean.isEmpty ? .failed("unknown", "Nhận dạng một đoạn của file quá lâu") : .text(clean)
+            return transcript.isEmpty ? .failed("unknown", "Nhận dạng một đoạn của file quá lâu") : .text(transcript)
         }
-        if let error = error, clean.isEmpty {
+        if let error = error, transcript.isEmpty {
             let ns = error as NSError
             // 1110: không có lời nói trong đoạn này; 203 / 1107: hết lượt mà không ra chữ
             if ns.domain == "kAFAssistantErrorDomain" && (ns.code == 1110 || ns.code == 203 || ns.code == 1107) {
-                return .text("")
+                return .text(transcript)
             }
             if !recognizer.isAvailable {
                 return .failed("network", "Dịch vụ nhận dạng giọng nói không kết nối được")
             }
             return .failed("unknown", error.localizedDescription)
         }
-        return .text(clean)
+        return .text(transcript)
     }
 }
 

@@ -12,7 +12,8 @@
    Dùng:
      const session = M2MSpeech.create({ lang: 'vi-VN', onPartial, onFinal, onState, onError, onLevel });
      await session.start();  ...  await session.pause(); await session.resume();  ...  await session.stop();
-   onPartial(text): phần đang nói dở (thay thế phần dở trước đó). onFinal(text): một câu/đoạn đã chốt.
+   onPartial(text): phần đang nói dở (thay thế phần dở trước đó). onFinal(text, gap): một câu/đoạn đã chốt; gap là số giây
+   người nói nghỉ ngay trước nó, 0 nếu không biết (engine.joinUtterances dựa vào đó để tách ý).
    onError({code, message, fatal}): fatal = phiên đã dừng hẳn.
 
    Nhận dạng từ FILE GHI ÂM CÓ SẴN (cũng không cần máy chủ):
@@ -130,9 +131,34 @@
       Promise.resolve(promise).then(() => { clearTimeout(timer); finish(); }, () => { clearTimeout(timer); finish(); });
     });
   }
-  function call(fn, arg) {
-    if (typeof fn === 'function') { try { fn(arg); } catch (err) { if (root.console) root.console.error(err); } }
+  function call(fn, ...args) {
+    if (typeof fn === 'function') { try { fn(...args); } catch (err) { if (root.console) root.console.error(err); } }
   }
+  /* Dịch vụ của thiết bị không báo mốc thời gian khi nghe trực tiếp, nên quãng nghỉ trước mỗi câu được ước lượng theo lúc chữ
+     hiện ra: từ lần cuối câu trước còn ra thêm chữ tới lúc câu sau bắt đầu ra chữ. clock(): giây hiện tại. */
+  function pauseMeter(clock) {
+    let shown = '';            // phần đang nói dở
+    let changed = null;        // lần cuối nó đổi
+    let gap = 0;
+    return {
+      partial(text) {
+        if (!text || text === shown) return;
+        const now = clock();
+        if (!shown) gap = changed === null ? 0 : now - changed;
+        shown = text;
+        changed = now;
+      },
+      /* Câu vừa được chốt: quãng nghỉ trước nó, 0 nếu không biết. */
+      final() {
+        const before = shown ? gap : 0;
+        if (!shown) changed = null;      // chỉ có kết quả cuối, không có phần nói dở: không biết câu kết thúc lúc nào
+        shown = '';
+        return before;
+      },
+      reset() { shown = ''; changed = null; },
+    };
+  }
+  const wallClock = () => Date.now() / 1000;
 
   // ------------------------------------------------------------ Web Speech API
   function createWeb(opts) {
@@ -149,17 +175,19 @@
     let restartTimer = null;
     let onEnded = null;      // resolve của lời hứa đang chờ bộ nhận dạng dừng hẳn
     let listening = false;
+    const pauses = pauseMeter(wallClock);
 
     function setListening(value, reason) {
       if (listening === value) return;
       listening = value;
+      if (!value) pauses.reset();        // người dùng tạm dừng: không phải người nói nghỉ
       call(opts.onState, { listening: value, reason: reason || '' });
     }
     function flushPending() {
       const text = pending.trim();
       pending = '';
       if (text) {
-        call(opts.onFinal, text);
+        call(opts.onFinal, text, pauses.final());
         call(opts.onPartial, '');
       }
     }
@@ -201,12 +229,13 @@
           const text = result && result[0] ? String(result[0].transcript || '') : '';
           if (result && result.isFinal) {
             const final = text.trim();
-            if (final) call(opts.onFinal, final);
+            if (final) call(opts.onFinal, final, pauses.final());
           } else {
             interim += text;
           }
         }
         pending = interim;
+        pauses.partial(interim.trim());
         call(opts.onPartial, interim.trim());
       };
       r.onerror = (event) => { if (rec === r) handleError(event && event.error); };
@@ -284,6 +313,7 @@
     let handles = [];
     let active = false;
     let bound = false;
+    const pauses = pauseMeter(wallClock);
 
     function bind() {
       if (bound) return;
@@ -291,13 +321,22 @@
       const on = (name, fn) => {
         try { handles.push(plugin.addListener(name, fn)); } catch (err) { if (root.console) root.console.error(err); }
       };
-      on('partial', (data) => { if (active) call(opts.onPartial, String((data && data.text) || '').trim()); });
+      on('partial', (data) => {
+        if (!active) return;
+        const text = String((data && data.text) || '').trim();
+        pauses.partial(text);
+        call(opts.onPartial, text);
+      });
       on('final', (data) => {
         const text = String((data && data.text) || '').trim();
-        if (text) call(opts.onFinal, text);
+        if (text) call(opts.onFinal, text, pauses.final());
         call(opts.onPartial, '');
       });
-      on('state', (data) => call(opts.onState, { listening: !!(data && data.listening), reason: (data && data.reason) || '' }));
+      on('state', (data) => {
+        const listening = !!(data && data.listening);
+        if (!listening) pauses.reset();  // người dùng tạm dừng, ứng dụng ra nền: không phải người nói nghỉ
+        call(opts.onState, { listening, reason: (data && data.reason) || '' });
+      });
       on('level', (data) => call(opts.onLevel, Math.max(0, Math.min(1, Number(data && data.value) || 0))));
       on('error', (data) => {
         const code = (data && data.code) || 'unknown';
@@ -469,12 +508,35 @@
     return error;
   }
 
+  /* Từng từ của một đoạn kèm giây bắt đầu tính từ đầu file. marks: [{at: vị trí trong text, start: giây}] do máy cho. Trả về
+     null nếu mốc không dùng được (máy không cho, hoặc mốc nào cũng như nhau). */
+  function timedWords(text, marks) {
+    if (!Array.isArray(marks) || !marks.length) return null;
+    if (marks.length > 1 && marks[0].start === marks[marks.length - 1].start) return null;
+    const out = [];
+    for (let i = 0; i < marks.length; i++) {
+      const at = i ? Number(marks[i].at) : 0;
+      const start = Number(marks[i].start);
+      const end = i + 1 < marks.length ? Number(marks[i + 1].at) : text.length;
+      const next = i + 1 < marks.length ? Number(marks[i + 1].start) : start + 1;
+      if (!(at >= 0 && end >= at && start >= 0 && next >= start)) return null;
+      // một mốc có thể gồm vài từ
+      const words = text.slice(at, end).split(/\s+/).filter(Boolean);
+      const step = Math.min(0.25, (next - start) / Math.max(1, words.length));
+      words.forEach((word, k) => out.push({ text: word, start: start + k * step }));
+    }
+    return out.length ? out : null;
+  }
+
   function transcribeFileNative(file, opts) {
     const plugin = nativeFilePlugin();
     const segments = [];
     const handles = [];
     let id = null;
     let cancelled = false;
+    let heardTo = 0;                     // giây của từ cuối đã nhận
+    const emit = (text, gap) => { segments.push(text); call(opts.onFinal, text, gap); };
+    const sentences = new root.M2MSentences(emit);
     function listen(name, fn) {
       try {
         handles.push(plugin.addListener(name, (data) => { if (data && id && data.id === id) fn(data); }));
@@ -489,11 +551,19 @@
       if (id) { const old = id; Promise.resolve().then(() => plugin.fileCancel({ id: old })).catch(() => {}); }
     }
     listen('fileProgress', (data) => call(opts.onProgress, { phase: 'recognize', value: clamp01(data.value) }));
-    listen('filePartial', (data) => call(opts.onPartial, String(data.text || '').trim()));
+    listen('filePartial', (data) => call(opts.onPartial, `${sentences.pending()} ${String(data.text || '')}`.trim()));
     listen('fileSegment', (data) => {
-      const text = String(data.text || '').trim();
-      if (text) { segments.push(text); call(opts.onFinal, text); }
-      call(opts.onPartial, '');
+      const text = String(data.text || '');
+      const words = timedWords(text, data.words);
+      if (words && words[0].start >= heardTo) {
+        heardTo = words[words.length - 1].start;
+        sentences.add(words, 0, Math.max(heardTo, Number(data.until) || 0));
+      } else if (text.trim()) {
+        sentences.end();
+        sentences.lastAt = null;         // đoạn này không rõ nằm từ đâu tới đâu: câu sau cũng không biết nghỉ bao lâu
+        emit(text.trim(), 0);
+      }
+      call(opts.onPartial, sentences.pending());
     });
     const promise = (async () => {
       const begun = await plugin.fileBegin({ name: file.name || 'audio', size: file.size, mime: file.type || '' });
@@ -508,6 +578,7 @@
       if (cancelled) throw makeError('cancelled');
       call(opts.onProgress, { phase: 'recognize', value: 0 });
       const result = await plugin.fileTranscribe({ id, language: opts.lang });
+      sentences.end();
       const text = String((result && result.text) || '').trim() || segments.join(' ');
       return { text, segments: segments.slice(), duration: Number(result && result.duration) || 0 };
     })().then((result) => {
@@ -517,6 +588,7 @@
     }, (err) => {
       unlisten();
       release();
+      sentences.end();
       const code = cancelled ? 'cancelled' : (err && err.code) || 'unknown';
       throw fileError(code, err && err.message, segments);
     });
@@ -541,6 +613,7 @@
     let pending = '';
     let timers = [];
     let networkErrors = 0, quickEnds = 0, startedAt = 0;
+    const pauses = pauseMeter(() => (audio ? audio.currentTime : 0));     // file phát đúng tốc độ thật
     const later = (fn, ms) => { timers.push(setTimeout(fn, ms)); };
 
     function cleanup() {
@@ -561,7 +634,7 @@
       pending = '';
       if (text) {
         segments.push(text);
-        call(opts.onFinal, text);
+        call(opts.onFinal, text, pauses.final());
         call(opts.onPartial, '');
       }
     }
@@ -605,12 +678,13 @@
           const text = result && result[0] ? String(result[0].transcript || '') : '';
           if (result && result.isFinal) {
             const final = text.trim();
-            if (final) { segments.push(final); call(opts.onFinal, final); }
+            if (final) { segments.push(final); call(opts.onFinal, final, pauses.final()); }
           } else {
             interim += text;
           }
         }
         pending = interim;
+        pauses.partial(interim.trim());
         call(opts.onPartial, interim.trim());
       };
       r.onerror = (event) => {
@@ -705,7 +779,7 @@
   function transcribeFileLocal(file, opts) {
     const segments = [];
     const job = localAsr().transcribeFile(file, Object.assign({}, opts, {
-      onFinal: (text) => { segments.push(text); call(opts.onFinal, text); },
+      onFinal: (text, gap) => { segments.push(text); call(opts.onFinal, text, gap); },
     }));
     return {
       provider: 'local',
@@ -727,7 +801,7 @@
   }
 
   /* Chuyển một file ghi âm có sẵn thành văn bản. Trả về {provider, promise, cancel}. options.provider: kết quả của
-     fileSupport() (bỏ trống thì tự chọn). onFinal(text): một đoạn đã chốt; onPartial(text): đoạn đang dở;
+     fileSupport() (bỏ trống thì tự chọn). onFinal(text, gap): một đoạn đã chốt; onPartial(text): đoạn đang dở;
      onProgress({phase: 'download' | 'start' | 'transfer' | 'recognize', value 0..1, current?, duration?}); "download" và
      "start" là lúc bộ nhận dạng trong trang đang được tải và khởi động. */
   function transcribeFile(file, options) {

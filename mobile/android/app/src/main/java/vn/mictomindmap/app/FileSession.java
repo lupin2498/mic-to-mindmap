@@ -64,7 +64,8 @@ final class FileSession {
     interface Events {
         void partial(String text);
 
-        void segment(String text);
+        /** words: mốc từng từ tính từ đầu file, null nếu bộ nhận dạng không cho. */
+        void segment(String text, WordTimes words);
 
         void progress(double value);
 
@@ -91,6 +92,8 @@ final class FileSession {
     private int failures;
     private int stalls;
     private long durationUs = -1;
+    private long positionUs;        // đã bơm tới đâu trong file
+    private long sessionStartUs;    // phiên hiện tại bắt đầu đọc từ đâu
     private double lastProgress = -1;
 
     FileSession(Engine engine, Scheduler scheduler, Events events) {
@@ -132,21 +135,21 @@ final class FileSession {
     }
 
     /** Một đoạn đã chốt (bộ nhận dạng chia đoạn). */
-    void onSegment(String text) {
+    void onSegment(String text, WordTimes words) {
         if (!sessionOpen) {
             return;
         }
         activity++;
-        addText(text);
+        addText(text, words);
     }
 
     /** Kết quả cuối của một phiên (bộ nhận dạng không chia đoạn): phiên đã kết thúc. */
-    void onResults(String text) {
+    void onResults(String text, WordTimes words) {
         if (!sessionOpen) {
             return;
         }
         activity++;
-        addText(text);
+        addText(text, words);
         endSession();
     }
 
@@ -156,14 +159,17 @@ final class FileSession {
         }
     }
 
-    void onPumped(long bytes, long positionUs) {
+    void onPumped(long bytes, long nowUs) {
         if (!sessionOpen) {
             return;
         }
         activity++;
         everPumped = true;
         sessionBytes = bytes;
-        if (durationUs > 0 && positionUs >= 0) {
+        if (nowUs >= 0) {
+            positionUs = nowUs;
+        }
+        if (durationUs > 0 && nowUs >= 0) {
             double value = Math.min(1.0, (double) positionUs / durationUs);
             // giảm cũng báo: dịch vụ mới đọc lại file từ đầu
             if (lastProgress < 0 || Math.abs(value - lastProgress) >= PROGRESS_STEP || (value >= 1.0 && lastProgress < 1.0)) {
@@ -233,6 +239,7 @@ final class FileSession {
         session++;
         sessionOpen = true;
         sessionBytes = 0;
+        sessionStartUs = positionUs;
         textInSession = false;
         final int current = session;
         engine.startSession();
@@ -262,7 +269,7 @@ final class FileSession {
         engine.stopSession();
     }
 
-    private void addText(String text) {
+    private void addText(String text, WordTimes words) {
         String clean = text == null ? "" : text.trim();
         if (clean.isEmpty()) {
             return;
@@ -276,7 +283,7 @@ final class FileSession {
         emptySessions = 0;
         failures = 0;
         stalls = 0;
-        events.segment(clean);
+        events.segment(clean, words == null ? null : words.shifted(sessionStartUs / 1e6));
     }
 
     /** Phiên nhận dạng đã kết thúc bình thường. */
@@ -311,6 +318,7 @@ final class FileSession {
         closeSession();
         if (!anyText && engine.nextService()) {
             sourceDone = false;
+            positionUs = 0;
             failures = 0;
             emptySessions = 0;
             stalls = 0;

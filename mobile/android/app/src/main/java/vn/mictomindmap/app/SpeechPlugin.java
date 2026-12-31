@@ -20,6 +20,7 @@ import android.speech.SpeechRecognizer;
 import android.util.Base64;
 import android.view.WindowManager;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -49,7 +50,8 @@ import java.util.UUID;
  * Nhận dạng từ file ghi âm có sẵn (Android 13+, xem FileRecognizer): fileSupport(), fileBegin({name, size}) -> {id},
  * fileChunk({id, data: base64}) (giao diện gửi file từng khúc), fileTranscribe({id, language}) -> {text, duration}
  * (xong mới trả), fileCancel({id}). Sự kiện "fileProgress" {id, value}, "filePartial" {id, text},
- * "fileSegment" {id, text}.
+ * "fileSegment" {id, text, words}: words là mốc từng từ [{at: vị trí trong text, start: giây từ đầu file}], chỉ có khi bộ nhận
+ * dạng của máy cho biết (Android 14+).
  *
  * WebView của Android không có Web Speech API, và micro không dùng chung được giữa trang web với bộ nhận dạng, nên
  * khi plugin này chạy thì trang web không tự mở micro nữa.
@@ -303,8 +305,21 @@ public class SpeechPlugin extends Plugin {
                         }
 
                         @Override
-                        public void segment(String text) {
-                            notifyFile("fileSegment", id, "text", text);
+                        public void segment(String text, WordTimes words) {
+                            JSObject data = new JSObject();
+                            data.put("id", id);
+                            data.put("text", text);
+                            if (words != null) {
+                                JSArray marks = new JSArray();
+                                for (int i = 0; i < words.at.length; i++) {
+                                    JSObject mark = new JSObject();
+                                    mark.put("at", words.at[i]);
+                                    mark.put("start", words.start[i]);
+                                    marks.put(mark);
+                                }
+                                data.put("words", marks);
+                            }
+                            notifyListeners("fileSegment", data);
                         }
 
                         @Override

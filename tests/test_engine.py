@@ -1,10 +1,13 @@
 """Bộ máy tóm tắt + sơ đồ tư duy không cần AI: kiểm trên văn bản giống thật (kể cả văn bản do nhận dạng giọng nói
 tạo ra: chữ thường, không dấu câu, lẫn từ đệm)."""
+import re
+
 from samples import SAMPLES
 
 from app.heuristic import analyze_heuristic, find_due, find_owner, make_task, title_for
 from app.mindmap import MAX_CHILDREN, count_nodes, flatten_titles, meeting_markdown
-from app.textutil import split_sentences
+from app.outline import outline, topic_cues
+from app.textutil import analyze_sentences, digits_for_words, join_utterances, keyphrase_stats, split_sentences
 
 
 def _run(name: str, **overrides) -> dict:
@@ -51,7 +54,8 @@ def test_mindmap_has_topic_branches_then_decisions_and_actions():
     assert mindmap["title"] == "Tình hình doanh thu quý ba và kế hoạch quý bốn"    # lấy từ câu mở đầu
     branches = [child["title"] for child in mindmap["children"]]
     assert branches[-2:] == ["Quyết định", "Việc cần làm"]
-    assert {"Doanh thu", "Quảng cáo", "Tồn kho"} <= set(branches[:-2])
+    # tên nhánh theo lời người nói: "về chi phí thì...", "về kế hoạch quý bốn thì...", "còn một vấn đề nữa là tồn kho..."
+    assert branches[:-2] == ["Doanh thu", "Chi phí", "Kế hoạch quý bốn", "Tồn kho"]
     assert 4 <= len(branches) <= MAX_CHILDREN
     assert _branch(mindmap, "Quyết định") == ["Chuyển 20% ngân sách quảng cáo sang tiktok từ tháng 11",
                                                "Chạy chương trình khuyến mãi xả tồn kho trong tháng 10"]
@@ -61,8 +65,6 @@ def test_mindmap_has_topic_branches_then_decisions_and_actions():
     assert len(titles) == len(set(titles))
     assert all(child["children"] for child in mindmap["children"])
     assert count_nodes(mindmap) >= 15
-    # nhánh chủ đề xếp theo thứ tự được nhắc tới trong buổi họp
-    assert branches.index("Doanh thu") < branches.index("Quảng cáo") < branches.index("Tồn kho")
 
 
 def test_lecture_has_no_fake_decisions_and_keeps_the_subject():
@@ -73,6 +75,74 @@ def test_lecture_has_no_fake_decisions_and_keeps_the_subject():
     assert [i["due"] for i in result["action_items"]] == ["vào thứ hai tuần sau"]
     assert "Quyết định" not in [c["title"] for c in result["mindmap"]["children"]]
     assert any(line.startswith("Quang hợp là quá trình") for line in result["summary"])
+
+
+def test_talk_is_drawn_topic_by_topic_in_the_order_it_was_told():
+    """Bài nói nhiều ý: nhánh theo đúng thứ tự người nói đi qua, mang tên người nói gọi, và chỉ chứa điều nói trong ý đó."""
+    mindmap = _run("vi_talk")["mindmap"]
+    assert mindmap["title"] == "Kinh nghiệm mở quán cà phê nhỏ cho người mới bắt đầu"
+    assert [child["title"] for child in mindmap["children"]] == [
+        "Mở đầu", "Chọn mặt bằng", "Chi phí đầu tư ban đầu", "Nhân viên pha chế", "Làm thế nào để khách hàng quay lại quán", "Sai lầm", "Việc cần làm"]
+    assert "Giá thuê không nên vượt quá 15% doanh thu dự kiến" in _branch(mindmap, "Chọn mặt bằng")
+    # các mục người nói đánh số đứng đủ và đúng thứ tự
+    assert _branch(mindmap, "Sai lầm") == [
+        "Sai lầm thứ nhất: mở quán vào mùa mưa nên khách rất ít",
+        "Sai lầm thứ hai: làm thực đơn quá dài khiến nguyên liệu bị hỏng nhiều",
+        "Sai lầm thứ ba: không ghi chép sổ sách nên cuối tháng không biết lời hay lỗ"]
+    # "phải", "nên" trong bài nói không biến thành việc cần làm, trừ câu có giao việc thật
+    assert _branch(mindmap, "Việc cần làm") == ["Phải nhờ thợ kiểm tra máy trước khi mua"]
+    # mọi ý con đều được nói trong khoảng giữa lời vào ý của nhánh nó và của nhánh sau
+    text = digits_for_words(SAMPLES["vi_talk"]["text"]).lower()
+    order = [text.index(cue) for cue in ("xin chào", "đầu tiên là về", "tiếp theo là", "còn về nhân viên", "làm thế nào", "phần cuối cùng")] + [len(text)]
+    for k, child in enumerate(mindmap["children"][:-1]):
+        for leaf in child["children"]:
+            words = leaf["title"].split(": ")[-1].lower()
+            assert text.find(words, order[k], order[k + 1]) >= 0, (child["title"], leaf["title"])
+
+    mindmap = _run("en_talk")["mindmap"]
+    assert mindmap["title"] == "Growing tomatoes on a small balcony"
+    assert [child["title"] for child in mindmap["children"]] == ["Growing tomatoes", "Watering", "Fertilizer", "Dealing with pests"]
+    assert "Uneven watering makes the fruit crack and gives it black spots at the bottom" in _branch(mindmap, "Watering")
+
+
+def test_long_pause_decides_where_the_next_topic_starts():
+    """Không có lời dẫn nào; câu ở giữa không nghiêng về bên nào. Người nói nghỉ lâu ở đâu thì ý mới bắt đầu ở đó."""
+    lines = ["Máy pha cà phê phải vệ sinh mỗi tối", "Máy pha cà phê cũ hay bị rò nước ở vòi hơi",
+             "Vòi hơi của máy pha cà phê cần thay gioăng sáu tháng một lần", "Thợ sửa máy pha cà phê lấy tiền công khá cao",
+             "Nước cứng làm máy pha cà phê đóng cặn rất nhanh", "Chuyện này mình cũng mất khá nhiều công sức mới hiểu ra",
+             "Nhân viên thu ngân hay nhầm tiền thừa cho khách", "Nhân viên thu ngân cần tập trung vào giờ cao điểm",
+             "Mỗi ca làm việc có hai nhân viên thu ngân", "Khách phàn nàn khi nhân viên thu ngân tính nhầm hóa đơn",
+             "Hóa đơn in ra phải được nhân viên thu ngân kiểm tra lại"]
+
+    def topics(long_pause_before: int) -> list[tuple[int, str]]:
+        text = join_utterances([(line + ".", 2.5 if i == long_pause_before else 0.3) for i, line in enumerate(lines)])
+        sentences = analyze_sentences(text)
+        assert len(sentences) == len(lines)
+        return [(t.start, t.name) for t in outline(sentences, keyphrase_stats(sentences), "", "vi", set(), 1, 6)]
+
+    assert topics(5) == [(0, "Máy pha cà phê"), (5, "Nhân viên thu ngân")]
+    assert topics(6) == [(0, "Máy pha cà phê"), (6, "Nhân viên thu ngân")]
+    # nghỉ lâu để nghĩ giữa một ý thì không xé ý đó ra làm đôi
+    assert topics(3) == [(0, "Máy pha cà phê"), (5, "Nhân viên thu ngân")]
+
+
+def test_pauses_are_measured_against_the_speakers_own_rhythm():
+    def joined(*gaps: float) -> str:
+        """Bản ghi viết gọn: mỗi câu một số, "/" là xuống dòng, "|" là dòng trống."""
+        text = join_utterances([(f"Câu số {i} dài vừa phải.", gap) for i, gap in enumerate(gaps)])
+        return re.sub(r" ?Câu số (\d) dài vừa phải\.", r"\1", text).replace("\n\n", "|").replace("\n", "/")
+
+    assert joined(0, 0.3, 0.3, 1.2, 0.3) == "012|34"
+    # người nói chậm, câu nào cũng nghỉ hơn một giây: chỉ chỗ lâu hẳn mới là chỗ sang ý
+    assert joined(0, 1.6, 1.8, 5.0, 1.7) == "012|34"
+    assert joined(0, 1.5, 1.4, 1.6, 1.5, 1.4, 1.6, 1.5, 1.4, 1.5) == "0123456789"
+    assert joined(0, 0.5, 0.5, 0.5, 0.8, 0.5, 0.5, 0.5, 0.5, 2.0) == "0123/45678|9"
+    # không biết quãng nghỉ (bộ nhận dạng không cho): nối như văn bản thường
+    assert joined(0, 0, 0) == "012"
+    # hai mẩu bị rời ra vì kéo dài giọng thì nối vào câu sau; tiếng đáp "ok" thì để yên
+    drawn = [("Đầu.", 0), ("Tiên.", 0.4), ("Thì chúng ta họp.", 0.3), ("Ok.", 0.2)]
+    assert join_utterances(drawn) == "Đầu tiên thì chúng ta họp. Ok."
+    assert join_utterances(drawn, glue=False) == "Đầu. Tiên. Thì chúng ta họp. Ok."
 
 
 def test_short_note_becomes_a_flat_map_of_main_points():
@@ -200,6 +270,51 @@ def test_title_for_untitled_recordings():
     assert title_for(SAMPLES["vi_short"]["text"], "vi") == "Sức khỏe, tài liệu"
     assert title_for("", "vi") == "" and title_for("   \n ", "auto") == ""
     assert len(title_for("họp về " + "kế hoạch phát triển sản phẩm " * 20, "vi")) <= 61
+
+
+def test_keywords_and_titles_never_split_a_compound_word():
+    """"cà phê" hầu như luôn đi liền: không có từ khóa "máy pha cà"; người nói không nêu chủ đề thì tên bài là cả cụm nổi bật nhất."""
+    text = ("Máy pha cà phê phải vệ sinh mỗi tối. Máy pha cà phê cũ hay bị rò nước ở vòi hơi. Vòi hơi của máy pha cà phê cần thay gioăng "
+            "sáu tháng một lần. Nước cứng làm máy pha cà phê đóng cặn rất nhanh.")
+    result = analyze_heuristic(text, "", [], "vi")
+    assert "pha cà phê" in result["keywords"] and not any(k.endswith(" cà") or k.startswith("phê ") for k in result["keywords"])
+    assert result["mindmap"]["title"] == title_for(text) == "Máy pha cà phê"
+
+
+def test_topic_that_shares_its_name_with_the_title_keeps_its_own_branch():
+    """Tên một ý không phải chủ đề chung. Trước đây tên bài tự đặt lấy luôn tên của ý nổi bật nhất, ý đó mất tên nên bị nhập vào
+    nhánh bên cạnh: chuyện máy pha cà phê nằm dưới nhánh "Nhân viên thu ngân"."""
+    parts = {
+        "Máy pha cà phê": "Máy pha cà phê phải vệ sinh mỗi tối. Máy pha cà phê cũ hay bị rò nước ở vòi hơi. Vòi hơi của máy pha cà phê cần "
+                          "thay gioăng sáu tháng một lần. Nước cứng làm máy pha cà phê đóng cặn rất nhanh.",
+        "Nhân viên thu ngân": "Nhân viên thu ngân hay nhầm tiền thừa cho khách. Mỗi ca làm việc có hai nhân viên thu ngân. Khách phàn nàn "
+                              "khi nhân viên thu ngân tính nhầm hóa đơn. Hóa đơn in ra phải được nhân viên thu ngân kiểm tra lại.",
+        "Thẻ tích điểm": "Thẻ tích điểm giúp khách quen quay lại thường xuyên. Khách quen mua mười ly thì thẻ tích điểm tặng một ly. Thẻ "
+                         "tích điểm làm bằng giấy cứng cho rẻ. Khách quen quên mang thẻ tích điểm thì đọc số điện thoại.",
+    }
+    names = list(parts)
+    for order in (names, names[1:] + names[:1], names[2:] + names[:2]):
+        text = "\n\n".join(parts[name] for name in order)
+        joined = ", ".join([order[0]] + [name[0].lower() + name[1:] for name in order[1:]])
+        assert title_for(text) == joined, "không có chủ đề chung thì tên bài gồm tên các ý, theo thứ tự nói"
+        for title in ("", joined, "Họp quán", *order):
+            branches = [b for b in analyze_heuristic(text, title, [], "vi")["mindmap"]["children"] if b["title"] != "Việc cần làm"]
+            assert [b["title"] for b in branches] == order, (title, [b["title"] for b in branches])
+            for branch in branches:
+                key = branch["title"].lower().split(" ")[-1]
+                assert any(key in leaf["title"].lower() for leaf in branch["children"]), branch
+
+
+def test_only_real_questions_open_a_topic():
+    """Người nói hay tự hỏi để vào ý mới; câu phủ định có chữ "gì" và câu mở bằng "thế nên" thì vẫn đang nói tiếp ý cũ."""
+    def asks(text):
+        return "ask" in topic_cues(analyze_sentences(text))[0]
+    for text in ["Vậy thì nhược điểm của nước hoa chiết là gì", "Thế thì có nên mua nước hoa chiết hay không", "Vậy nghề này có gì hay",
+                 "Vậy thì nếu không có nhiều vốn thì mình phải làm những gì", "Tại sao khách không quay lại quán"]:
+        assert asks(text), text
+    for text in ["Thế nên là chị nghĩ không có lý do gì các bạn không làm được", "Vậy thì không có vấn đề gì phải lo", "Thế thì chẳng có gì khó cả",
+                 "Thế nên các bạn đâu có gì cần phải hối hận", "Vậy nên kết quả ra sao thì mình cũng vui"]:
+        assert not asks(text), text
 
 
 def test_meeting_markdown_export():

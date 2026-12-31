@@ -125,7 +125,7 @@
         settle(state.error);
         notify();
         break;
-      case 'final': if (job) job.onFinal(message.text); break;
+      case 'final': if (job) job.onFinal(message.text, message.gap); break;
       case 'partial': if (job) job.onPartial(message.text); break;
       case 'progress': if (job) job.onProgress(message); break;
       case 'done': if (job) { finish(message.id); job.resolve(message); } break;
@@ -177,7 +177,7 @@
      ghi: mô hình còn đang tải thì chữ hiện ra muộn hơn chứ không mất. stop() xong khi phần đã nói được nhận dạng hết. */
   function createLive(options) {
     const opts = options || {};
-    const call = (fn, arg) => { if (typeof fn === 'function') fn(arg); };
+    const call = (fn, ...args) => { if (typeof fn === 'function') fn(...args); };
     let stream = null, own = false, ctx = null, source = null, node = null, job = null;
     let active = false, closed = false, waiting = 0;
 
@@ -247,7 +247,7 @@
         }
         active = true;
         job = openJob('live', {
-          onFinal: (text) => call(opts.onFinal, text),
+          onFinal: (text, gap) => call(opts.onFinal, text, gap),
           onPartial: (text) => call(opts.onPartial, text),
           onProgress: (progress) => { waiting = progress.waiting; call(opts.onProgress, progress); },
         });
@@ -296,7 +296,7 @@
   // ------------------------------------------------------------- file ghi âm có sẵn
   function transcribeFile(file, options) {
     const opts = options || {};
-    const call = (fn, arg) => { if (typeof fn === 'function') fn(arg); };
+    const call = (fn, ...args) => { if (typeof fn === 'function') fn(...args); };
     const segments = [];
     let cancelled = false, job = null, duration = 0, sent = 0, heard = 0, abort = null;
     let room = null;                       // đang chờ nhận dạng bớt rồi mới giải mã tiếp
@@ -313,7 +313,7 @@
       duration = audio.duration || 0;
       if (cancelled) throw codedError('cancelled');
       job = openJob('file', {
-        onFinal: (text) => { segments.push(text); call(opts.onFinal, text); },
+        onFinal: (text, gap) => { segments.push(text); call(opts.onFinal, text, gap); },
         onPartial: (text) => call(opts.onPartial, text),
         onProgress: (message) => {
           heard = message.seconds;

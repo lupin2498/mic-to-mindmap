@@ -11,6 +11,7 @@ import android.os.Handler;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.speech.RecognitionListener;
+import android.speech.RecognitionPart;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.system.ErrnoException;
@@ -21,6 +22,7 @@ import android.system.StructPollfd;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -52,7 +54,7 @@ final class FileRecognizer implements FileSession.Engine {
     interface Callback {
         void partial(String text);
 
-        void segment(String text);
+        void segment(String text, WordTimes words);
 
         void progress(double value);
 
@@ -108,8 +110,8 @@ final class FileRecognizer implements FileSession.Engine {
             }
 
             @Override
-            public void segment(String text) {
-                callback.segment(text);
+            public void segment(String text, WordTimes words) {
+                callback.segment(text, words);
             }
 
             @Override
@@ -312,7 +314,43 @@ final class FileRecognizer implements FileSession.Engine {
         intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, PcmConverter.TARGET_RATE);
         // chia đoạn theo nguồn âm thanh: trả từng đoạn, chỉ kết thúc khi đường ống đóng (hết file)
         intent.putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            intent.putExtra(RecognizerIntent.EXTRA_REQUEST_WORD_TIMING, true);
+        }
         return intent;
+    }
+
+    /** Mốc từng từ: Android 14 trở lên mới có, và chỉ khi dịch vụ nhận dạng hỗ trợ. */
+    @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private static final class Timing {
+        static WordTimes read(String text, Bundle results) {
+            ArrayList<RecognitionPart> parts =
+                results.getParcelableArrayList(SpeechRecognizer.RECOGNITION_PARTS, RecognitionPart.class);
+            if (parts == null) {
+                return null;
+            }
+            List<String> formatted = new ArrayList<>();
+            List<String> raw = new ArrayList<>();
+            List<Long> millis = new ArrayList<>();
+            for (RecognitionPart part : parts) {
+                formatted.add(part.getFormattedText() != null ? part.getFormattedText() : part.getRawText());
+                raw.add(part.getRawText());
+                millis.add(part.getTimestampMillis());
+            }
+            WordTimes found = WordTimes.locate(text, formatted, millis);
+            return found != null ? found : WordTimes.locate(text, raw, millis);
+        }
+    }
+
+    private static WordTimes wordTimes(String text, Bundle results) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || results == null) {
+            return null;
+        }
+        try {
+            return Timing.read(text, results);
+        } catch (RuntimeException e) {
+            return null;   // dịch vụ trả dữ liệu lạ: vẫn còn văn bản
+        }
     }
 
     private final class Listener implements RecognitionListener {
@@ -367,7 +405,8 @@ final class FileRecognizer implements FileSession.Engine {
         @Override
         public void onResults(Bundle results) {
             if (current()) {
-                session.onResults(SpeechPlugin.bestText(results));
+                String text = SpeechPlugin.bestText(results).trim();
+                session.onResults(text, wordTimes(text, results));
             }
         }
 
@@ -381,7 +420,8 @@ final class FileRecognizer implements FileSession.Engine {
         @Override
         public void onSegmentResults(Bundle segmentResults) {
             if (current()) {
-                session.onSegment(SpeechPlugin.bestText(segmentResults));
+                String text = SpeechPlugin.bestText(segmentResults).trim();
+                session.onSegment(text, wordTimes(text, segmentResults));
             }
         }
 

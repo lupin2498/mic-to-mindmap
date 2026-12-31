@@ -6,7 +6,7 @@
 
 - 🎙 **Nói là ra chữ**: văn bản hiện ngay trong lúc nói nhờ bộ nhận dạng giọng nói có sẵn của điện thoại hoặc trình duyệt (tiếng Việt, tiếng Anh). Bản cài PWA có thêm bộ nhận dạng tiếng Việt chạy ngay trong trang: iPhone dùng nó, không cần mạng sau lần tải đầu. Có tạm dừng/tiếp tục, đồng hồ, tự nghe lại khi bộ nhận dạng ngắt quãng.
 - ✨ **Tự tóm tắt, không cần AI**: một bộ máy thuật toán rút ý chính, quyết định, việc cần làm (việc gì / ai / hạn nào), từ khóa và đặt luôn tiêu đề. Bản xem trước cập nhật ngay khi bạn còn đang nói.
-- 🧠 **Tự vẽ sơ đồ tư duy** (SVG tương tác): nhánh theo chủ đề, nhánh Quyết định, nhánh Việc cần làm; kéo/zoom (chuột, một ngón, chụm hai ngón), thu gọn nhánh, sửa chữ, thêm/xóa nút, xuất SVG/PNG, xuất biên bản Markdown.
+- 🧠 **Tự vẽ sơ đồ tư duy theo mạch người nói** (SVG tương tác): bài nói được chia thành từng ý theo thứ tự nói, dựa vào quãng dừng dài, lời dẫn ("tiếp theo", "về phần…") và chỗ đổi từ vựng; mỗi ý là một nhánh, ý con chỉ lấy trong đúng đoạn đó; thêm nhánh Quyết định, nhánh Việc cần làm; kéo/zoom (chuột, một ngón, chụm hai ngón), thu gọn nhánh, sửa chữ, thêm/xóa nút, xuất SVG/PNG, xuất biên bản Markdown.
 - 📱 **Chạy độc lập trên điện thoại**: app Android/iOS tự xử lý và lưu mọi thứ ngay trên máy, không cần máy chủ, không cần mạng LAN.
 - 📂 **Nhập bản ghi âm có sẵn** (m4a, mp3, wav, aac, ogg, amr...): file được chuyển thành văn bản rồi tự tóm tắt và vẽ sơ đồ tư duy, vẫn không cần AI. App điện thoại dùng bộ nhận dạng của máy (Android 13 trở lên, iPhone); bản PWA trên iPhone tự nhận dạng ngay trong trang; trình duyệt Chrome/Edge bản mới "nghe" file trong im lặng; máy chủ có Whisper thì Whisper làm. File được lưu kèm để nghe lại.
 - 📝 Nhận cả **văn bản dán tay**.
@@ -21,13 +21,13 @@
 | File ghi âm có sẵn → văn bản | Cũng là bộ nhận dạng của thiết bị, đọc âm thanh từ file thay vì micro. Android 13+: app giải mã file (MediaCodec) thành PCM 16 kHz rồi đưa cho `SpeechRecognizer` qua `EXTRA_AUDIO_SOURCE`, ưu tiên bộ nhận dạng chạy trên máy. iPhone: `SFSpeechRecognizer` nhận dạng từng đoạn dưới một phút, cắt ở chỗ lặng. Chrome/Edge 133+: trang phát file vào Web Audio (không ra loa) và đưa luồng đó cho Web Speech API, nên mất đúng bằng thời lượng file. | `app/static/speech.js` (`transcribeFile`), `mobile/android/.../FileRecognizer.java`, `FileSession.java`, `AudioDecoder.java`, `SpeechPlugin.swift` (`FileTranscriptionJob`) |
 | Cả hai việc trên, bản PWA trên iPhone (và khi dịch vụ của trình duyệt không dùng được) | Bộ nhận dạng tiếng Việt chạy ngay trong trang: mô hình zipformer transducer 8 bit chạy bằng [onnxruntime-web](https://github.com/microsoft/onnxruntime) (WebAssembly, một luồng) trong Web Worker. Tải một lần 88 MB rồi lưu trong máy, sau đó không cần mạng, âm thanh không rời khỏi máy. File được giải mã từng khúc nên bản ghi dài cả tiếng vẫn vừa bộ nhớ. | `app/static/asr/`, mô hình ở `app/static/asr/model/` |
 | Văn bản → tóm tắt | Thuật toán thuần: gộp từ ghép tiếng Việt bằng từ điển, chấm điểm câu theo cụm từ khóa, vị trí, con số, từ gợi ý (thống nhất, chốt, giao cho, trước thứ sáu...), chọn các câu vừa quan trọng vừa không trùng ý. | `app/heuristic.py`, `app/textutil.py` (máy chủ) và `app/static/engine.js` (điện thoại, trình duyệt) |
-| Tóm tắt → sơ đồ tư duy | Cụm từ khóa nổi bật thành nhánh chủ đề, xếp theo thứ tự được nhắc tới; mỗi câu chỉ nằm ở một nhánh; quyết định và việc cần làm thành hai nhánh riêng. | cùng các file trên, vẽ bằng `app/static/mindmap.js` |
+| Văn bản → sơ đồ tư duy | Bản ghi giữ lại quãng dừng: dừng lâu thì xuống dòng, dừng rất lâu thì để một dòng trống, "lâu" tính theo nhịp của chính người nói. Mỗi chỗ ngắt được chấm điểm từ quãng dừng, lời dẫn và độ đổi từ vựng, rồi chọn cách chia tốt nhất cho cả bài (quy hoạch động). Mỗi ý thành một nhánh, xếp theo thứ tự nói, đặt tên theo lời người nói hoặc cụm từ riêng của đoạn; ý con chỉ lấy trong đoạn đó. Quyết định và việc cần làm thành hai nhánh riêng. Số đo và cách đo: [`nghien-cuu/so-do-theo-y/BAO-CAO.md`](nghien-cuu/so-do-theo-y/BAO-CAO.md). | `app/outline.py`, `app/static/engine.js`; ghép câu kèm quãng dừng ở `app/static/sentences.js`; vẽ bằng `app/static/mindmap.js` |
 
-Hai bản Python và JavaScript của bộ máy dùng chung một file dữ liệu (`app/static/engine-data.js`) và được kiểm cho ra kết quả **giống hệt nhau** trên hơn 5.000 ca (`tests/test_engine_parity.py`).
+Hai bản Python và JavaScript của bộ máy dùng chung một file dữ liệu (`app/static/engine-data.js`) và được kiểm cho ra kết quả **giống hệt nhau** trên gần 8.000 ca (`tests/test_engine_parity.py`).
 
 > **Về riêng tư:** ứng dụng không gửi gì đi đâu. Riêng bộ nhận dạng giọng nói là dịch vụ của hệ điều hành/trình duyệt: Chrome và phần lớn máy Android gửi âm thanh tới Google, iPhone gửi tới Apple, trừ khi máy đã có gói nhận dạng ngoại tuyến cho ngôn ngữ đó (app Android tự thử gói ngoại tuyến khi mất mạng). Bản PWA trên iPhone nhận dạng ngay trong trang, không gửi âm thanh đi đâu. Cần giữ âm thanh hoàn toàn trong nhà thì dùng máy chủ có Whisper ở phần "AI local" bên dưới.
 
-Giới hạn nên biết: bộ máy không cần AI **chọn và rút gọn câu có sẵn** chứ không viết lại bằng lời khác, nên chất lượng phụ thuộc vào văn bản nhận dạng được; nó hiểu tiếng Việt và tiếng Anh. Trên trình duyệt máy tính, ứng dụng vừa nhận dạng vừa ghi âm để nghe lại; trên điện thoại, micro chỉ cho một bên dùng nên app chỉ giữ văn bản (không có file ghi âm).
+Giới hạn nên biết: bộ máy không cần AI **chọn và rút gọn câu có sẵn** chứ không viết lại bằng lời khác, nên chất lượng phụ thuộc vào văn bản nhận dạng được; nó hiểu tiếng Việt và tiếng Anh. Quãng dừng chính xác khi bản ghi do bộ nhận dạng trong trang (PWA), do app iPhone nhập file hoặc do máy chủ Whisper làm ra; ghi trực tiếp bằng bộ nhận dạng của máy hay trình duyệt thì ước lượng theo lúc chữ hiện ra; app Android nhập file thì chỉ có khi dịch vụ nhận dạng báo mốc thời gian (Android 14 trở lên). Không biết quãng dừng thì sơ đồ vẫn chia ý bằng lời dẫn và từ vựng. Trên trình duyệt máy tính, ứng dụng vừa nhận dạng vừa ghi âm để nghe lại; trên điện thoại, micro chỉ cho một bên dùng nên app chỉ giữ văn bản (không có file ghi âm).
 
 Nhập file ghi âm có sẵn: trên Android cần bản 13 trở lên và bộ nhận dạng của máy phải nhận âm thanh từ file (bộ nhận dạng chạy trên máy của Google thường làm được; app tự thử lần lượt các dịch vụ của máy, không dịch vụ nào đọc được thì báo rõ). Bản web chạy cùng máy chủ thì chỉ Chrome/Edge bản 133 trở lên làm được, và file dài bao nhiêu thì mất chừng ấy thời gian; Firefox, Safari thì dùng bản PWA (tự nhận dạng trong trang), ứng dụng điện thoại hoặc máy chủ có Whisper. Chưa thử trên điện thoại thật: phần Android và iOS mới được biên dịch và kiểm bằng test giả lập.
 
@@ -124,7 +124,8 @@ app/
 ├── main.py            FastAPI: REST API + phục vụ giao diện tĩnh
 ├── pipeline.py        Nhận dạng → sửa thuật ngữ → phân tích → ghi nhớ (chạy nền, có trạng thái)
 ├── heuristic.py       Bộ máy không cần AI: ý chính, quyết định, việc cần làm (ai/hạn), tiêu đề, sơ đồ tư duy
-├── textutil.py        Tách câu, gộp từ ghép tiếng Việt, cụm từ khóa, chấm điểm câu
+├── outline.py         Chia bài nói thành các ý theo quãng dừng, lời dẫn, từ vựng; đặt tên nhánh, chọn ý con
+├── textutil.py        Tách câu, gộp từ ghép tiếng Việt, cụm từ khóa, chấm điểm câu, ghép câu kèm quãng dừng
 ├── engine_data.py     Đọc app/static/engine-data.js (từ điển, từ gợi ý) dùng chung với bản JavaScript
 ├── mindmap.py         Chuẩn hóa cây sơ đồ từ mọi định dạng, xuất Markdown
 ├── transcription.py   faster-whisper (tùy chọn), gợi ý từ nóng đã học
@@ -135,6 +136,7 @@ app/
     ├── engine-data.js Dữ liệu của bộ máy (JSON), một nguồn cho cả Python lẫn JavaScript
     ├── engine.js      Bộ máy không cần AI bản JavaScript, kết quả giống hệt bản Python
     ├── speech.js      Nhận dạng giọng nói của thiết bị (lúc nói và từ file có sẵn): plugin của app hoặc Web Speech API
+    ├── sentences.js   Ghép từ thành câu theo quãng ngừng, kèm số giây im lặng trước mỗi câu
     ├── asr/           Bộ nhận dạng tiếng Việt chạy ngay trong trang (chỉ bản PWA dùng): asr.js (trang gọi), asr-worker.js
     │                  (tải, lưu, chạy mô hình), asr-core.js (tính toán), audio-file.js (đọc m4a/mp3/wav...), ort/, model/
     ├── local.js       Chế độ độc lập: thay máy chủ bằng IndexedDB ngay trên máy
@@ -143,7 +145,7 @@ app/
 mobile/
 ├── android/app/src/main/java/.../SpeechPlugin.java, SpeechLoop.java   Plugin nhận dạng giọng nói Android (lúc nói)
 │   FileRecognizer.java, FileSession.java, FilePump.java,
-│   AudioDecoder.java, PcmConverter.java                               Nhận dạng từ file có sẵn (Android 13+)
+│   AudioDecoder.java, PcmConverter.java, WordTimes.java               Nhận dạng từ file có sẵn (Android 13+)
 └── ios/App/App/SpeechPlugin.swift                                     Plugin nhận dạng giọng nói iOS (lúc nói và từ file)
 ```
 
@@ -166,9 +168,9 @@ Bộ test chạy không cần Ollama/Whisper thật:
 
 - `tests/fakes.py` có Ollama giả chạy qua HTTP (`/api/tags`, `/api/chat`, `/api/embed`, `/api/embeddings`) và Whisper giả, bám sát hợp đồng thật để kiểm JSON hỏng, timeout, thiếu model, đổi model nhúng.
 - `tests/test_pwa.py` kiểm manifest, biểu tượng, service worker của bản PWA và việc `docs/` khớp bản dựng mới; bước E2E `pwa` cài thử (Chrome xác nhận cài được), mất mạng vẫn mở và tóm tắt được.
-- Bộ nhận dạng chạy trong trang (`app/static/asr/`): `tests/js/asr_test.js` (Node, chạy cùng pytest) so phần tính đặc trưng âm thanh với kaldi-native-fbank, thử cắt đoạn, ghép câu, đọc m4a/mp3/wav/aac; `tests/test_asr.py` kiểm `model.json` khớp từng file mô hình. Các bước E2E `iphone-*` chạy thật onnxruntime với một mô hình đồ chơi (`tests/e2e/make_asr_fixture.py`) chỉ nghe được các âm định sẵn; riêng `iphone-mo-hinh-that` dùng mô hình thật với giọng đọc trong `tests/audio/`. `tests/ios/run.mjs` (workflow **iOS Safari**, máy macOS) thử nhập file và ghi âm trên Safari thật của iPhone giả lập.
+- Bộ nhận dạng chạy trong trang (`app/static/asr/`): `tests/js/asr_test.js` (Node, chạy cùng pytest) so phần tính đặc trưng âm thanh với kaldi-native-fbank, thử cắt đoạn, ghép câu, đo quãng dừng, đọc m4a/mp3/wav/aac; `tests/js/speech_test.js` thử quãng dừng của bộ nhận dạng có sẵn trên máy; `tests/test_asr.py` kiểm `model.json` khớp từng file mô hình. Các bước E2E `iphone-*` chạy thật onnxruntime với một mô hình đồ chơi (`tests/e2e/make_asr_fixture.py`) chỉ nghe được các âm định sẵn; riêng `iphone-mo-hinh-that` dùng mô hình thật với giọng đọc trong `tests/audio/`. `tests/ios/run.mjs` (workflow **iOS Safari**, máy macOS) thử nhập file và ghi âm trên Safari thật của iPhone giả lập.
 - `tests/e2e/run.js` tự bật máy chủ trên thư mục dữ liệu tạm, dùng micro giả của Chromium, thay Web Speech API và plugin của app bằng bản giả điều khiển được (nói câu nào, lỗi lúc nào), in `PASS`/`FAIL` từng bước và thoát mã khác 0 khi có bước đỏ.
-- `mobile/android/app/src/test/...` kiểm trên JVM (`./gradlew testDebugUnitTest`, không cần máy ảo): vòng lặp nghe liên tục (`SpeechLoopTest`), điều phối nhận dạng từ file (`FileSessionTest`), bơm âm thanh qua đường ống (`FilePumpTest`), đổi tần số và trộn kênh (`PcmConverterTest`).
+- `mobile/android/app/src/test/...` kiểm trên JVM (`./gradlew testDebugUnitTest`, không cần máy ảo): vòng lặp nghe liên tục (`SpeechLoopTest`), điều phối nhận dạng từ file (`FileSessionTest`), bơm âm thanh qua đường ống (`FilePumpTest`), đổi tần số và trộn kênh (`PcmConverterTest`), mốc thời gian từng từ (`WordTimesTest`).
 - GitHub Actions: workflow **Tests (pytest + Playwright)** chạy hai bộ đầu ở mỗi lần push đụng tới `app/` hoặc `tests/`; workflow **Mobile build** chạy test Android rồi dựng APK/IPA. Xem kết quả ở tab Actions của repo.
 - Chưa có gì thay được việc thử trên máy thật: chất lượng nhận dạng giọng nói tùy từng điện thoại và chưa được kiểm tự động.
 - Báo cáo đợt kiểm thử gần nhất: [`TEST_REPORT.md`](TEST_REPORT.md).

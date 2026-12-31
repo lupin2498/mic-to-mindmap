@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Settings
+from .textutil import join_utterances
 
 log = logging.getLogger(__name__)
 
@@ -98,15 +99,15 @@ class Transcriber:
             condition_on_previous_text=False,
         )
         segments: list[dict] = []
-        texts: list[str] = []
+        spoken: list[tuple[str, float]] = []
         for seg in segments_iter:
             text = seg.text.strip()
             if not text:
                 continue
+            spoken.append((text, seg.start - segments[-1]["end"] if segments else 0.0))
             segments.append({"start": round(seg.start, 2), "end": round(seg.end, 2), "text": text})
-            texts.append(text)
         return TranscriptResult(
-            text=" ".join(texts).strip(),
+            text=join_utterances(spoken, glue=False),      # chỗ nghỉ lâu thành dấu xuống dòng: sơ đồ tư duy tách ý ở đó
             language=getattr(info, "language", language),
             duration=getattr(info, "duration", None),
             segments=segments,

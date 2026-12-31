@@ -33,7 +33,7 @@ def fake_whisper_module(monkeypatch):
         def transcribe(self, path, **kwargs):
             calls["transcribe"].append((path, kwargs))
             info = types.SimpleNamespace(language=kwargs.get("language") or "en", duration=3.5)
-            return iter([_Seg(0.0, 1.234, " Xin chào "), _Seg(1.2, 1.3, "   "), _Seg(1.3, 3.5, "các bạn.")]), info
+            return iter(calls.get("segments") or [_Seg(0.0, 1.234, " Xin chào "), _Seg(1.2, 1.3, "   "), _Seg(1.3, 3.5, "các bạn.")]), info
 
     module = types.ModuleType("faster_whisper")
     module.WhisperModel = WhisperModel
@@ -54,6 +54,14 @@ def test_transcriber_contract_with_fake_module(tmp_path, fake_whisper_module):
     assert fake_whisper_module["transcribe"][1][1]["language"] == "vi"
     assert fake_whisper_module["init"] == [("tiny", "cpu", "int8")]  # model chỉ nạp một lần
     assert t.status()["loaded"] is True
+
+
+def test_transcriber_keeps_long_pauses_as_line_breaks(tmp_path, fake_whisper_module):
+    """Chỗ người nói nghỉ lâu hơn hẳn thường lệ thành dòng trống: sơ đồ tư duy dựa vào đó để tách ý."""
+    fake_whisper_module["segments"] = [_Seg(0.0, 2.0, " Doanh thu quý ba tăng."), _Seg(2.3, 4.0, " Chi phí giảm nhẹ."),
+                                       _Seg(4.3, 5.0, " Tốt."), _Seg(8.0, 10.0, " Về nhân sự thì cần tuyển thêm.")]
+    text = Transcriber(Settings(data_dir=tmp_path, whisper_model="tiny")).transcribe(tmp_path / "a.webm", language="vi").text
+    assert text == "Doanh thu quý ba tăng. Chi phí giảm nhẹ. Tốt.\n\nVề nhân sự thì cần tuyển thêm."
 
 
 def test_transcriber_disabled_or_missing(tmp_path, monkeypatch):

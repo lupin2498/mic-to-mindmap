@@ -27,8 +27,8 @@ def test_www_is_built_from_static_with_mobile_flag(www):
     html = (www / "index.html").read_text(encoding="utf-8")
     assert "/static/" not in html, "bản di động không được trỏ tới /static/ (Capacitor phục vụ từ gốc)"
     scripts = re.findall(r'<script src="([^"]+)"></script>', html)
-    # thứ tự nạp: dữ liệu -> bộ máy -> nhận dạng giọng nói -> kho trên máy -> sơ đồ -> giao diện
-    assert scripts == ["./engine-data.js", "./engine.js", "./speech.js", "./local.js", "./mindmap.js", "./app.js"]
+    # thứ tự nạp: dữ liệu -> bộ máy -> ghép câu, nhận dạng giọng nói -> kho trên máy -> sơ đồ -> giao diện
+    assert scripts == ["./engine-data.js", "./engine.js", "./sentences.js", "./speech.js", "./local.js", "./mindmap.js", "./app.js"]
     flag = html.index("window.M2M_MOBILE = true")
     assert flag < html.index('src="./engine-data.js"'), "cờ M2M_MOBILE phải được đặt trước mọi script (app.js dựa vào nó để chạy độc lập)"
     assert 'href="./style.css"' in html

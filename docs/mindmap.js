@@ -144,8 +144,16 @@
       this.nodes.push(root);
       const sides = { 1: [], '-1': [] };
       const gap = this.oneSided ? NARROW_LEVEL_GAP : LEVEL_GAP;
+      // Hai phía: đọc theo thứ tự người nói, nửa đầu ở bên phải, nửa sau ở bên trái, từ trên xuống. Đang sửa thì nhánh đã có giữ
+      // nguyên phía của nó, nhánh mới thêm vào phía ít nhánh hơn, để sơ đồ không nhảy.
+      const half = Math.ceil(root.children.length / 2);
+      const fresh = root.children.every((child) => !child.home);
+      const count = { 1: 0, '-1': 0 };
       root.children.forEach((child, index) => {
-        child.side = this.oneSided || index % 2 === 0 ? 1 : -1;
+        if (fresh) child.home = index < half ? 1 : -1;
+        else if (!child.home) child.home = count[1] < count[-1] ? 1 : -1;
+        count[child.home] += 1;
+        child.side = this.oneSided ? 1 : child.home;
         child.color = PALETTE[index % PALETTE.length];
         sides[child.side].push(child);
       });

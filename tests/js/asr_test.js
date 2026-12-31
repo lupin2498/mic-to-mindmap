@@ -9,6 +9,7 @@ const { test } = require('node:test');
 const ROOT = path.resolve(__dirname, '..', '..');
 const core = require(path.join(ROOT, 'app', 'static', 'asr', 'asr-core.js'));
 const audio = require(path.join(ROOT, 'app', 'static', 'asr', 'audio-file.js'));
+const Sentences = require(path.join(ROOT, 'app', 'static', 'sentences.js'));
 const FIXTURE = path.join(ROOT, 'tests', 'e2e', 'asr-fixture');
 const { RATE } = core;
 
@@ -112,6 +113,39 @@ test('cắt đoạn: người nói nhỏ, phòng ồn, nói ngắt quãng ngẫu
   }
 });
 
+test('cắt đoạn: ghi lại các quãng nghỉ trong đoạn, tiếng động ngắn không chia đôi quãng nghỉ', () => {
+  // tiếng động 0,06 giây ở giữa quãng nghỉ 5-6,2
+  const segments = segment(scene(12, [[1, 3], [3.8, 5], [5.5, 5.56], [6.2, 9]]));
+  assert.equal(segments.length, 1);
+  const { start, rests } = segments[0];
+  const at = rests.map(([from, to]) => [start + from, start + to]);
+  assert.equal(at.length, 3, JSON.stringify(at));
+  for (const [got, want] of [[at[0], [start, 1]], [at[1], [3, 3.8]], [at[2], [5, 6.2]]]) {
+    assert.ok(Math.abs(got[0] - want[0]) < 0.08 && Math.abs(got[1] - want[1]) < 0.08, `${JSON.stringify(at)}`);
+  }
+  // nói liền, chỉ hụt hơi rất ngắn: không có quãng nghỉ nào ngoài phần im lặng giữ lại ở đầu đoạn
+  assert.ok(segment(scene(8, [[1, 2], [2.1, 3], [3.15, 7]]))[0].rests.every(([from]) => from === 0));
+});
+
+test('từ bị đặt vào lúc im lặng: dời tới lúc có tiếng trở lại, từ vừa nói xong viết trễ thì để yên', () => {
+  const words = (...list) => list.map(([text, start]) => ({ text, start }));
+  const rests = [[0, 1.02], [5, 6]];
+  assert.deepEqual(core.settleWords(words(['cà', 0], ['phê', 0.08], ['ngon', 1.5], ['lắm', 5.1], ['còn', 5.5], ['trà', 6.4]), rests),
+    words(['cà', 1.02], ['phê', 1.02], ['ngon', 1.5], ['lắm', 5.1], ['còn', 6], ['trà', 6.4]));
+  assert.deepEqual(core.settleWords(words(['cà', 0]), []), words(['cà', 0]));
+  // bản ghi thật: mô hình đặt "cà" ngay đầu quãng nghỉ, nên trước đây câu bị chốt thành "...như trước kia cà. Ri có thể khô..."
+  const said = (settle) => {
+    const out = [];
+    const sentences = new Sentences((text) => out.push(text));
+    sentences.add(words(['họ', 0], ['vẫn', 0.2], ['cần', 0.4], ['sự', 0.6], ['thích', 0.8], ['nghi', 1], ['như', 1.2], ['trước', 1.4], ['kia', 1.6]), 0, 2.5);
+    sentences.add(settle(words(['cà', 0], ['ri', 1.52], ['có', 1.9], ['thể', 2.1], ['khô', 2.4], ['hoặc', 2.6], ['ướt', 2.8])), 2.5, 7);
+    sentences.end();
+    return out;
+  };
+  assert.deepEqual(said((list) => list), ['họ vẫn cần sự thích nghi như trước kia cà', 'ri có thể khô hoặc ướt'], 'dữ liệu của bài thử đúng là trường hợp lỗi');
+  assert.deepEqual(said((list) => core.settleWords(list, [[0, 1.3]])), ['họ vẫn cần sự thích nghi như trước kia', 'cà ri có thể khô hoặc ướt']);
+});
+
 test('cắt đoạn: open() cho phần đang nói dở, flush() khép lại, dùng tiếp được sau khi tạm dừng', () => {
   const segmenter = new core.Segmenter();
   assert.equal(segmenter.open(), null);
@@ -148,7 +182,7 @@ test('ghép mảnh từ thành từ tiếng Việt chữ thường, đúng thờ
 
 test('ghép câu: ngừng lâu là hết câu, đoạn bị cắt giữa chừng thì nối tiếp, nói mãi không nghỉ vẫn chốt', () => {
   const out = [];
-  const sentences = new core.Sentences((text) => out.push(text));
+  const sentences = new Sentences((text) => out.push(text));
   const words = (text, step = 0.3) => text.split(' ').map((w, i) => ({ text: w, start: i * step }));
   // sau đoạn là quãng im lặng đủ dài: chốt ngay, không chờ từ tiếp theo
   sentences.add(words('hôm nay chúng ta họp dự án'), 0, 4);
@@ -172,7 +206,7 @@ test('ghép câu: ngừng lâu là hết câu, đoạn bị cắt giữa chừng
 test('ghép câu: ngập ngừng giữa câu thì không xé câu', () => {
   const split = (parts) => {
     const out = [];
-    const sentences = new core.Sentences((text) => out.push(text));
+    const sentences = new Sentences((text) => out.push(text));
     let at = 0;
     for (const [text, silence] of parts) {
       sentences.add(text.split(' ').map((w, i) => ({ text: w, start: i * 0.28 })), at, at + text.split(' ').length * 0.28);
@@ -189,6 +223,41 @@ test('ghép câu: ngập ngừng giữa câu thì không xé câu', () => {
   // câu đã trọn, ngừng cũng bằng ấy: hết câu
   assert.deepEqual(split([['bộ phận kỹ thuật đã hoàn thành phần giao diện mới', 1.4], ['chị lan báo cáo doanh thu quý ba', 0]]),
     ['bộ phận kỹ thuật đã hoàn thành phần giao diện mới', 'chị lan báo cáo doanh thu quý ba']);
+  // tiếng đệm cuối câu ("ạ nhé") thuộc về câu trước, không mở đầu câu sau
+  assert.deepEqual(split([['phần đọc hiểu mình vừa làm xong rồi ạ', 0.7], ['nhé', 0.9], ['còn lại câu số hai là nghị luận văn học', 0]]),
+    ['phần đọc hiểu mình vừa làm xong rồi ạ nhé', 'còn lại câu số hai là nghị luận văn học']);
+});
+
+test('ghép câu: kèm quãng im lặng trước mỗi câu, để sơ đồ biết chỗ nào có thể sang ý mới', () => {
+  const out = [];
+  const sentences = new Sentences((text, gap) => out.push([text, Math.round(gap * 100) / 100]));
+  const say = (text, at, until) => sentences.add(text.split(' ').map((w, i) => ({ text: w, start: i * 0.3 })), at, until);
+  say('hôm nay chúng ta họp dự án', 2, 6);          // từ cuối bắt đầu ở giây 3,8, dài chừng 0,25 giây
+  say('anh bình phụ trách phần thiết kế', 6.05, 9);
+  say('chị lan lo tài liệu', 9.6, 12);
+  sentences.end();
+  assert.deepEqual(out, [
+    ['hôm nay chúng ta họp dự án', 0],              // câu đầu: chưa có gì để so
+    ['anh bình phụ trách phần thiết kế', 2],
+    ['chị lan lo tài liệu', 1.5],
+  ]);
+});
+
+test('ghép câu: bộ nhận dạng đã đặt dấu câu thì ưu tiên ngắt ở đó', () => {
+  const split = (text, silenceAfter, silence) => {
+    const out = [];
+    const sentences = new Sentences((sentence) => out.push(sentence));
+    let at = 0;
+    sentences.add(text.split(' ').map((w) => { const word = { text: w, start: at }; at += 0.28 + (w === silenceAfter ? silence : 0); return word; }), 0, 0);
+    sentences.end();
+    return out;
+  };
+  assert.deepEqual(split('Bộ phận kỹ thuật đã xong giao diện. Tuần sau thử nghiệm.', 'diện.', 0.7),
+    ['Bộ phận kỹ thuật đã xong giao diện.', 'Tuần sau thử nghiệm.']);
+  assert.equal(split('Bộ phận kỹ thuật đã xong giao diện mới Tuần sau thử nghiệm.', 'mới', 0.7).length, 1);
+  // nói liền 60 từ không nghỉ: chốt ở dấu chấm chứ không cắt ngang
+  const long = `${Array(30).fill('từ').join(' ')} hết. ${Array(40).fill('chữ').join(' ')}`;
+  assert.equal(split(long, '', 0)[0].split(' ').pop(), 'hết.');
 });
 
 test('16 bit <-> số thực không làm méo tiếng, không tràn', () => {

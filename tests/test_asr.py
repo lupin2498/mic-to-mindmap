@@ -15,12 +15,13 @@ FIXTURE = ROOT / "tests" / "e2e" / "asr-fixture"
 ROLES = {"runtime", "encoder", "decoder", "joiner", "tokens"}
 
 
-def test_core_and_file_reader_in_node():
+@pytest.mark.parametrize("name, at_least", [("asr_test.js", 22), ("speech_test.js", 5)])
+def test_speech_code_in_node(name, at_least):
     if shutil.which("node") is None:
         pytest.skip("không có node")
-    done = subprocess.run(["node", "--test", str(ROOT / "tests" / "js" / "asr_test.js")], capture_output=True, text=True, encoding="utf-8")
+    done = subprocess.run(["node", "--test", str(ROOT / "tests" / "js" / name)], capture_output=True, text=True, encoding="utf-8")
     assert done.returncode == 0, done.stdout[-6000:] + done.stderr[-2000:]
-    assert int(re.search(r"^(?:#|ℹ) pass (\d+)$", done.stdout, re.M).group(1)) >= 17
+    assert int(re.search(r"^(?:#|ℹ) pass (\d+)$", done.stdout, re.M).group(1)) >= at_least
 
 
 def check_manifest(manifest: dict, resolve) -> int:

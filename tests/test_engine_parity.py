@@ -12,9 +12,33 @@ from samples import SAMPLES
 from test_fuzz import PIECES
 
 from app.engine_data import DATA, load_engine_data
-from app.heuristic import analyze_heuristic, clean_sentence, find_due, find_owner, make_task, title_for
+from app.heuristic import (
+    analyze_heuristic,
+    classify,
+    clean_sentence,
+    find_due,
+    find_owner,
+    make_task,
+    natural_cut,
+    tidy_spoken,
+    title_for,
+)
 from app.mindmap import USER_MAX_CHILDREN, USER_MAX_DEPTH, meeting_markdown, normalize_mindmap
-from app.textutil import extract_keywords, resolve_language, segment, split_sentences, tokenize, truncate
+from app.outline import announced_name, outline, topic_cues
+from app.textutil import (
+    analyze_sentences,
+    digits_for_words,
+    extract_keywords,
+    join_utterances,
+    keyphrase_stats,
+    nfc,
+    resolve_language,
+    segment,
+    split_sentences,
+    split_sentences_with_gaps,
+    tokenize,
+    truncate,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 CLI = ROOT / "tests" / "js" / "engine_cli.js"
@@ -68,10 +92,160 @@ def _random_text(rng: random.Random, pool: list[str]) -> str:
     return rng.choice([" ", " ", "\n", ". ", " "]).join(parts)
 
 
+NUMBER_WORDS = ["không", "một", "mốt", "hai", "ba", "bốn", "tư", "năm", "lăm", "nhăm", "sáu", "bảy", "tám", "chín", "mười", "mươi", "trăm",
+                "linh", "lẻ", "nghìn", "ngàn", "triệu", "tỷ", "phẩy", "chấm", "phần trăm", "quý", "tháng", "tăng", "người", "nay", "thứ"]
+LEADS = ["topic_shifts", "topic_openers", "topic_continuers", "topic_namers", "topic_questions", "topic_ask_leads", "topic_what_about",
+         "topic_opening", "topic_closing", "topic_bare_first", "topic_bare_next", "tidy_drop", "tidy_lead", "theme_lead", "leaf_anaphora",
+         "leaf_chatter", "lead_fillers", "decision_cues", "action_strong", "vi_pairs"]
+ENDS = ["topic_tail_cues", "topic_tail_fill", "topic_question_ends", "topic_ask_ends", "topic_what_ends", "trail_particles", "vi_pairs"]
+
+
+def _lead(rng: random.Random) -> str:
+    """Một lời dẫn hay gặp trong lời nói: "tiếp theo là", "ưu điểm thứ hai", "phần ba"."""
+    kind = rng.random()
+    if kind < 0.2:
+        return rng.choice(DATA["topic_items"]) + " " + rng.choice(DATA["topic_ordinals"]) + rng.choice([" là", "", " đó là", " của"])
+    if kind < 0.35:
+        return rng.choice(DATA["topic_numbered"]) + " " + rng.choice(DATA["topic_numbers"]) + rng.choice([" là", "", " về"])
+    return rng.choice(DATA[rng.choice(LEADS)])
+
+
+def _spoken_sentence(rng: random.Random, pool: list[str]) -> str:
+    text = rng.choice(pool)
+    if rng.random() < 0.4:
+        text = _mutate(rng, text)
+    if rng.random() < 0.35:
+        text = _lead(rng) + " " + text[:1].lower() + text[1:]
+    if rng.random() < 0.15:
+        text = text.rstrip(".") + " " + rng.choice(DATA[rng.choice(ENDS)]) + rng.choice([".", "", "?"])
+    if rng.random() < 0.15:      # ngập ngừng: máy chấm câu vào giữa câu, có khi giữa một từ
+        words = text.split(" ")
+        at = rng.randrange(1, len(words) + 1)
+        text = " ".join(words[:at]) + ". " + " ".join(words[at:]).capitalize()
+    if rng.random() < 0.1:
+        text = " ".join(rng.choice(NUMBER_WORDS) for _ in range(rng.randint(2, 7))) + " " + text
+    return text
+
+
+def _talk(rng: random.Random) -> str:
+    """Bài nói nhiều ý: mỗi ý dùng câu của một mẫu, giữa các câu là dấu cách, xuống dòng hoặc dòng trống (quãng dừng)."""
+    samples = [split_sentences(sample["text"]) for sample in SAMPLES.values()]
+    dots = rng.random() < 0.7
+    out = ""
+    for _ in range(rng.randint(1, 7)):
+        pool = rng.choice(samples)
+        for _ in range(rng.randint(2, 14)):
+            text = _spoken_sentence(rng, pool)
+            if not dots:
+                text = text.replace(",", "")
+            out += text + rng.choice([" ", " ", ". ", "\n", "\n\n", " \n", "\r\n\r\n"])
+        out += rng.choice(["", "\n", "\n\n"])
+    return out
+
+
+def _spoken_cases(rng: random.Random, pool: list[str]) -> list[dict]:
+    cases: list[dict] = []
+    for _ in range(160):
+        text = _talk(rng)
+        case = {"fn": "analyze", "text": text, "title": rng.choice(["", "", "Họp tuần", "Kế hoạch ra mắt sản phẩm mới", rng.choice(pool)[:50]]),
+                "participants": rng.choice([[], [], ["An", "Hà"]]), "language": rng.choice(["vi", "vi", "en", "auto"])}
+        if rng.random() < 0.3:
+            case["style"] = {"branches": rng.choice([1, 2, 3, 5.5, 9])}
+        cases.append(case)
+        cases.append({"fn": "gaps", "text": text})
+        cases.append({"fn": "cues", "text": text})
+        low = rng.randint(1, 4)
+        cases.append({"fn": "outline", "text": text, "title": rng.choice(["", "Doanh thu", "Kế hoạch ra mắt sản phẩm mới"]),
+                      "language": rng.choice(["vi", "en"]), "at_least": low, "at_most": rng.randint(low, 9)})
+    for _ in range(400):
+        sentence = _spoken_sentence(rng, pool)
+        for fn in ("name", "tidy", "gaps"):
+            cases.append({"fn": fn, "text": sentence})
+        cases.append({"fn": "cut", "text": sentence, "limit": rng.choice([10, 40, 64, 72])})
+        words = [rng.choice(NUMBER_WORDS) + rng.choice(["", "", "", ",", "."]) for _ in range(rng.randint(1, 10))]
+        cases.append({"fn": "digits", "text": " ".join(words)})
+    for _ in range(300):         # lời hỏi để vào ý, có và không có phủ định ở gần
+        words = [rng.choice(DATA[rng.choice(["topic_ask_leads", "topic_continuers", "topic_openers", "lead_fillers"])])]
+        for _ in range(rng.randint(1, 8)):
+            words.append(rng.choice([rng.choice(DATA["topic_ask_denials"]), rng.choice(DATA["topic_ask_ends"]), rng.choice(DATA["topic_items"]), "có", "phải", "mua nhà"]))
+        cases.append({"fn": "cues", "text": " ".join(words) + rng.choice(["", ".", "?"])})
+    for _ in range(200):
+        items = []
+        for _ in range(rng.randint(0, 40)):
+            text = _spoken_sentence(rng, pool)
+            if rng.random() < 0.3:
+                text = " ".join(text.split(" ")[:rng.randint(0, 3)]) + rng.choice(["", "."])
+            if rng.random() < 0.1:
+                text = rng.choice(DATA["backchannel"])
+            items.append([text, rng.choice([0, 0, round(rng.random() * 2, 2), round(rng.random() * 0.5, 3)])])
+        cases.append({"fn": "join", "items": items, "glue": rng.random() < 0.8})
+    return cases
+
+
+# Câu viết riêng cho các quy tắc hiếm khi gặp trong ca ngẫu nhiên
+AIMED = {
+    "digits": ["năm hai không hai sáu", "một nghìn không trăm linh năm", "hai trăm lẻ bốn người", "không phẩy không năm", "ba triệu hai trăm nghìn đồng",
+               "mười lăm phẩy hai mươi lăm phần trăm", "một tỷ không trăm lẻ ba triệu", "hai mươi mốt nghìn rưỡi", "quý bốn năm hai nghìn không trăm hai mươi sáu",
+               "tăng ba mươi phần trăm so với tháng mười một", "mười mười hai", "một trăm mười", "năm trăm năm mươi lăm", "chín chấm năm điểm"],
+    "name": ["Ý một chút nữa mình nói sau.", "Bài năm ngoái thì khác.", "Phần năm 2026 còn dang dở.", "Vậy còn chi phí vận chuyển thì sao ạ?",
+             "Còn tiền thuê nhà tháng tới thì thế nào nhỉ?", "Thế còn nhược điểm của máy cũ là gì?", "What about the delivery cost, how about that?",
+             "Tiếp theo là về quý hai năm hai không hai sáu thì doanh thu giảm.", "Phần thứ hai là doanh thu quý ba.", "Vấn đề thứ hai mình muốn nói tới là nhân sự.",
+             "Điểm thứ ba là không thực hiện được kế hoạch quý một.", "Tiếp theo là cái phần đọc.", "Về quản trị công ty thì mình xin nói ngắn gọn.",
+             "Mình quay về nhà lúc tám giờ.", "Thế nào là khách hàng thân thiết ạ?", "Vậy thì tại sao khách không quay lại quán, mình cũng chưa rõ."],
+}
+AGENDAS = ["Hôm nay mình nói ba phần: phần một là chi phí, phần hai là nhân sự, phần ba là địa điểm.",
+           "Bài gồm có phần thứ nhất đọc hiểu phần thứ hai trả lời câu hỏi và phần thứ ba là viết lại câu.",
+           "Today we have part one budget, part two hiring and part three marketing."]
+
+
+def _cohesive_talk(rng: random.Random, topics: int, low: int, high: int, opening: bool = False) -> str:
+    """Bài nói dài mà mỗi ý có vốn từ riêng, nói lặp đi lặp lại: chia ý, đặt tên nhánh, chọn ý con đều có việc để làm."""
+    syllables = [word for word in DATA["vi_lexicon"] if word.count(" ") == 1]
+    shared = rng.sample(syllables, 4)
+    lines = []
+    for k in range(topics):
+        own = rng.sample(syllables, rng.randint(4, 7)) + rng.sample(syllables, 3)[:rng.randint(0, 3)]
+        for i in range(rng.randint(low, high)):
+            words = [rng.choice(own if rng.random() < 0.8 else shared) for _ in range(rng.randint(2, 6))]
+            words.insert(rng.randrange(len(words) + 1), rng.choice(["là", "thì", "của", "rất", "có", "và", "cũng", "không", "được", "mà"]))
+            text = " ".join(words)
+            if i == 0 and k > 0:
+                text = _lead(rng) + " " + text
+            if i < 2 and rng.random() < 0.5:
+                text = rng.choice(["về ", "tiếp theo là về ", "phần này là ", "vấn đề thứ hai là ", "mình nói về ", "ưu điểm thứ nhất là "]) + words[0] + " thì " + text
+            if opening and k == 0 and i == 0:
+                text = rng.choice(DATA["topic_opening"]) + " " + text
+            elif rng.random() < 0.06:
+                text = rng.choice(AGENDAS)
+            if rng.random() < 0.08:          # lời dẫn của câu sau rớt lại ở cuối câu này
+                text += " " + rng.choice(DATA["topic_tail_cues"]) + "".join(" " + rng.choice(DATA["topic_tail_fill"]) for _ in range(rng.randint(0, 5)))
+            if rng.random() < 0.05:          # chấm câu nhầm vào giữa một từ
+                parts = text.split(" ")
+                at = rng.randrange(1, len(parts))
+                text = " ".join(parts[:at]) + ". " + " ".join(parts[at:])
+            lines.append(text[:1].upper() + text[1:] + ".")
+            lines.append(rng.choice([" ", " ", " ", "\n"]))
+        lines[-1] = rng.choice([" ", "\n", "\n\n", "\n\n"])
+    return "".join(lines)
+
+
+def _aimed_cases(rng: random.Random) -> list[dict]:
+    cases = [{"fn": fn, "text": text} for fn, texts in AIMED.items() for text in texts]
+    texts = [_cohesive_talk(rng, rng.randint(2, 7), 3, 12) for _ in range(60)]
+    texts += [_cohesive_talk(rng, 5, 20, 26, opening=True) for _ in range(12)]
+    texts.append(_cohesive_talk(rng, 3, 170, 180))       # quá 240 câu một ý: không chia được thành 1, 2 ý
+    for text in texts:
+        cases.append({"fn": "gaps", "text": text})
+        cases.append({"fn": "analyze", "text": text, "title": rng.choice(["", "Họp tuần"]), "participants": [], "language": "vi"})
+        cases.append({"fn": "outline", "text": text, "title": "", "language": "vi", "at_least": rng.choice([1, 2, 4]), "at_most": rng.choice([4, 7, 9])})
+    cases.append({"fn": "outline", "text": texts[-1], "title": "", "language": "vi", "at_least": 1, "at_most": 2})
+    return cases
+
+
 def _cases() -> list[dict]:
     rng = random.Random(SEED)
     pool = _sentences()
-    cases: list[dict] = []
+    cases: list[dict] = _spoken_cases(rng, pool) + _aimed_cases(rng)
     names = ["An", "Bình", "Chi", "Tuấn", "Hà", "Phương", "Alice", "Bob", "Minh Quang", "chị Lan", " ", "A.B", "🙂"]
     for sample in SAMPLES.values():
         for language in (sample["language"], "auto"):
@@ -140,6 +314,25 @@ def _python(case: dict):
         return extract_keywords(case["text"], case["limit"], case["language"])
     if fn == "sentences":
         return split_sentences(case["text"])
+    if fn == "gaps":
+        return split_sentences_with_gaps(case["text"])
+    if fn == "join":
+        return join_utterances(case["items"], case["glue"])
+    if fn == "digits":
+        return digits_for_words(case["text"])
+    if fn == "name":
+        return announced_name(case["text"])
+    if fn == "cues":
+        return topic_cues(analyze_sentences(nfc(case["text"])))
+    if fn == "tidy":
+        return tidy_spoken(case["text"])
+    if fn == "cut":
+        return natural_cut(case["text"], case["limit"])
+    if fn == "outline":
+        sentences = analyze_sentences(nfc(case["text"]))
+        names = classify(sentences, [])
+        topics = outline(sentences, keyphrase_stats(sentences), case["title"], case["language"], names, case["at_least"], case["at_most"])
+        return [{"start": t.start, "end": t.end, "name": t.name, "kind": t.kind, "given": t.given} for t in topics]
     if fn == "tokens":
         return tokenize(case["text"])
     if fn == "segment":
