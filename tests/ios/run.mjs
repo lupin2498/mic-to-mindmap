@@ -100,6 +100,13 @@ async function openUrl(phone, url, seconds) {
     }
   }
 }
+/* Hệ điều hành trong máy ảo còn chạy hàng trăm việc nền sau khi khởi động: chờ cho lắng bớt rồi mới thử, tối đa `minutes` phút. */
+async function settle(minutes) {
+  const load = () => os.loadavg()[0];
+  const begun = Date.now();
+  while (load() > 40 && Date.now() - begun < minutes * 60 * 1000) await sleep(10000);
+  console.log(`    tải máy ${load().toFixed(0)}, đã chờ ${Math.round((Date.now() - begun) / 1000)} giây`);
+}
 async function importTest(phone) {
   reports.length = 0;
   if (!await openUrl(phone, `${SITE}?auto=1`, 60)) return { skipped: 'Safari không mở được trang' };
@@ -167,7 +174,7 @@ async function liveTest(phone) {
        ở đúng trạng thái "đang thu âm" như trên máy thật, rồi thay tiếng bíp của nó bằng bản ghi âm mẫu, đúng nhịp thật. */
     await run(`window.__steps = [];
     const note = (text) => window.__steps.push(text);
-    for (const type of ['touchstart', 'click']) document.addEventListener(type, (e) => note(type + ' ' + (e.target.id || e.target.tagName)), true);
+    for (const type of ['touchstart', 'click']) document.addEventListener(type, (e) => note(type + ' ' + ((e.target.closest('button') || e.target).id || e.target.tagName)), true);      // chạm trúng chấm tròn trong nút cũng là chạm nút
     const devices = window.__devices = navigator.mediaDevices;     // giữ tham chiếu, kẻo Safari dọn mất bản giả
     const open = devices.getUserMedia.bind(devices);
     devices.getUserMedia = async (constraints) => {
@@ -190,7 +197,8 @@ async function liveTest(phone) {
       } catch (err) { note('lỗi ' + err); throw err; }
     };`);
     await tap('btn-record');
-    await until('window.__spoken', 60, 'phát hết bản ghi âm mẫu');
+    await until('window.__spoken', 180, 'phát hết bản ghi âm mẫu');
+    await until("document.querySelector('#live-transcript').textContent.trim()", 180, 'hiện chữ lúc đang nói');      // vẫn đang ghi, chưa bấm dừng
     screenshot(phone, 'dang-ghi');
     const live = await run("return document.querySelector('#live-transcript').textContent");
     await tap('btn-stop');
@@ -227,7 +235,10 @@ fs.mkdirSync(OUT, { recursive: true });
 const www = fs.mkdtempSync(path.join(os.tmpdir(), 'm2m-pwa-'));
 execFileSync('node', [path.join(ROOT, 'mobile', 'build-web.js'), '--pwa', www], { stdio: 'inherit' });
 const page = path.join(www, 'index.html');
-fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace('</head>', '<script src="/driver.js"></script></head>'));
+/* Máy ảo không có chip đồ họa: riêng việc vẽ nút ghi nhấp nháy và sóng âm đã tốn hơn nửa sức máy lúc ghi, tới mức 17 giây âm
+   thanh mẫu phát mất vài phút rồi treo. Trang thử tắt hai thứ đó, phần còn lại y như bản cài. */
+const CALM = '<style>*{animation:none!important}#level-meter{display:none!important}</style>';
+fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace('</head>', `${CALM}<script src="/driver.js"></script></head>`));
 const server = await serve(www);
 if (process.argv.includes('--serve')) console.log(`Mở ${SITE}?auto=1`);
 else {
@@ -252,6 +263,7 @@ else {
         } catch (err) { failed++; console.log(`FAIL ${name}: ${err.message}`); screenshot(phone, 'loi'); }
       };
       if (!await openUrl(phone, `http://localhost:${PORT}/san-sang`, 600)) { skip('mọi bước', 'Safari không khởi động được'); continue; }
+      await settle(6);
       await step('nhập bản ghi âm m4a', importTest);
       await step('ghi trực tiếp', liveTest);
     } catch (err) { skip('mọi bước', `máy ảo không khởi động được: ${err.message.split('\n')[0]}`); }
