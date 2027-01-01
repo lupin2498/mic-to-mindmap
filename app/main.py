@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import __version__
 from .config import Settings, load_settings
-from .db import Database
+from .db import Database, local_time
 from .learning import AutoEmbedder, FeedbackLearner, Glossary, MemoryStore
 from .llm import OllamaClient
 from .mindmap import USER_MAX_CHILDREN, USER_MAX_DEPTH, meeting_markdown, normalize_mindmap
@@ -335,6 +335,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/meetings/{meeting_id}/export.md")
     def export_markdown(meeting_id: str) -> PlainTextResponse:
         meeting = get_meeting_or_404(meeting_id)
+        meeting = {**meeting, "created_at": local_time(meeting["created_at"])}
         return PlainTextResponse(meeting_markdown(meeting), media_type="text/markdown; charset=utf-8")
 
     # ----------------------------------------------------------- learning

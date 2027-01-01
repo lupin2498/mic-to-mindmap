@@ -101,13 +101,81 @@
   function lines(text) {
     return text.split('\n').map((l) => l.replace(/^\s*[-•*]\s*/, '').trim()).filter(Boolean);
   }
-  function download(filename, blob) {
+  /* Tên file mọi hệ máy đều nhận: bỏ ký tự cấm (tiêu đề hay có ngày "1/1/2027"), phần tên không quá 180 byte vì máy giới hạn
+     255 byte mà chữ có dấu chiếm 2-3 byte. */
+  function fileName(title, suffix) {
+    const clean = String(title || '').replace(/[\\/:|]+/g, '-').replace(/[*?"<>\u0000-\u001f\u007f]+/g, ' ');
+    const encoder = new TextEncoder();
+    let out = '', size = 0;
+    for (const ch of clean.replace(/\s+/g, ' ').replace(/^[. ]+/, '')) {
+      size += encoder.encode(ch).length;
+      if (size > 180) break;
+      out += ch;
+    }
+    return (out.replace(/[. ]+$/, '') || 'Cuộc họp') + suffix;
+  }
+  function toBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+      reader.onerror = () => reject(new Error('Không đọc được file vừa tạo'));
+      reader.readAsDataURL(blob);
+    });
+  }
+  /* Đưa file cho người dùng giữ, theo cách mà nơi đang chạy làm được:
+     - app cài từ APK/IPA: khung ứng dụng bỏ qua liên kết tải về (bấm mà không có gì xảy ra), nên nhờ plugin M2MFiles mở
+       bảng lưu của máy;
+     - bản ở màn hình chính iPhone: liên kết tải về không ra file, hoặc mở một trang không có nút quay lại, nên dùng bảng
+       Chia sẻ của iOS (có "Lưu vào Tệp");
+     - còn lại: trình duyệt tự tải về. */
+  let shareRefused = false;
+  async function download(filename, blob) {
+    const type = blob.type.split(';')[0];
+    const plugins = (window.Capacitor && window.Capacitor.Plugins) || {};
+    if (plugins.M2MFiles) {
+      const result = await plugins.M2MFiles.save({ name: filename, type, data: await toBase64(blob) });
+      if (result && result.saved) toast(`Đã lưu ${filename}`);
+      return;
+    }
+    if (isAppleTouch() && runsInstalled() && typeof navigator.canShare === 'function') {
+      const file = new File([blob], filename, { type });
+      if (navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file] });
+          shareRefused = false;
+          return;
+        } catch (err) {
+          if (err.name === 'AbortError') return;      // người dùng đóng bảng Chia sẻ
+          // iOS chỉ mở bảng này ngay sau cú chạm; tạo ảnh lâu quá thì cần chạm thêm lần nữa (ảnh đã có sẵn nên mở liền)
+          if (err.name === 'NotAllowedError' && !shareRefused) {
+            shareRefused = true;
+            toast('File đã sẵn sàng. Bấm nút xuất thêm một lần nữa để lưu.');
+            return;
+          }
+        }
+      }
+    }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = filename;
     document.body.appendChild(a);
     a.click();
-    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);   // iPhone hỏi lại rồi mới tải: thu hồi sớm là hỏng file
+  }
+  /* Nút xuất file: chặn bấm lặp trong lúc đang tạo file hoặc bảng lưu còn mở, lỗi thì nói rõ. */
+  let exporting = false;
+  async function exportFile(build) {
+    if (!state.current || exporting) return;
+    exporting = true;
+    try {
+      const [filename, blob] = await build(state.current);
+      await download(filename, blob);
+    } catch (err) {
+      toast(err.message || 'Không xuất được file', true);
+    } finally {
+      exporting = false;
+    }
   }
   function statusLabel(status) {
     return ({ new: 'Mới', recorded: 'Đã ghi âm', queued: 'Đang chờ', transcribing: 'Đang nhận dạng giọng nói',
@@ -1252,14 +1320,11 @@
     $('#rating-comment').value = ''; $('#rating-msg').textContent = ''; $('#save-analysis-msg').textContent = ''; $('#save-transcript-msg').textContent = '';
   }
   // Chế độ độc lập không có máy chủ để tải file về: tự dựng biên bản Markdown ngay trên máy
-  $('#btn-export-md').addEventListener('click', async (e) => {
+  $('#btn-export-md').addEventListener('click', (e) => {
     if (!LOCAL) return;
     e.preventDefault();
-    if (!state.current) return;
-    try {
-      const markdown = await local.exportMarkdown(state.current.id);
-      download(`${state.current.title}.md`, new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
-    } catch (err) { toast(err.message, true); }
+    exportFile(async (m) => [fileName(m.title, '.md'),
+      new Blob([await local.exportMarkdown(m.id)], { type: 'text/markdown;charset=utf-8' })]);
   });
   function collectAnalysis() {
     const items = $$('#actions-table tbody tr').map((tr) => ({
@@ -1363,14 +1428,15 @@
   $('#mm-fit').addEventListener('click', () => state.mindmap.fit());
   $('#mm-add-child').addEventListener('click', () => state.mindmap.addChild());
   $('#mm-delete').addEventListener('click', () => { if (!state.mindmap.deleteSelected()) toast('Hãy chọn một nút (không phải nút gốc)', true); });
-  $('#mm-export-svg').addEventListener('click', () => {
-    if (!state.current) return;
-    download(`${state.current.title}-mindmap.svg`, new Blob([state.mindmap.exportSVG()], { type: 'image/svg+xml;charset=utf-8' }));
-  });
-  $('#mm-export-png').addEventListener('click', async () => {
-    if (!state.current) return;
-    try { download(`${state.current.title}-mindmap.png`, await state.mindmap.exportPNG(2)); } catch (err) { toast(err.message, true); }
-  });
+  $('#mm-export-svg').addEventListener('click', () => exportFile((m) => [fileName(m.title, '-mindmap.svg'),
+    new Blob([state.mindmap.exportSVG()], { type: 'image/svg+xml;charset=utf-8' })]));
+  // giữ ảnh vừa tạo: bấm lại mà sơ đồ chưa đổi thì có ngay, không phải vẽ lại
+  let lastPng = { source: '', blob: null };
+  $('#mm-export-png').addEventListener('click', () => exportFile(async (m) => {
+    const source = state.mindmap.exportSVG();
+    if (lastPng.source !== source) lastPng = { source, blob: await state.mindmap.exportPNG(2) };
+    return [fileName(m.title, '-mindmap.png'), lastPng.blob];
+  }));
 
   // ------------------------------------------------------------- learning
   function statCard(value, label) {

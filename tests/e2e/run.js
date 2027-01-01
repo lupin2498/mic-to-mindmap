@@ -195,6 +195,33 @@ function fakeNativeSpeech() {
     job.reject(Object.assign(new Error(message || code), { code }));
   };
 }
+/* Plugin M2MFiles giả: giữ các file được yêu cầu lưu. files.next định trước lần lưu kế tiếp: 'cancel' (người dùng đóng bảng
+   lưu), 'error' (ghi lỗi), 'hold' (bảng lưu còn mở, gọi files.release() mới xong). */
+function fakeNativeFiles() {
+  const files = window.__files = { saved: [], next: '', release: null };
+  window.Capacitor.Plugins.M2MFiles = { save(options) {
+    files.saved.push(options);
+    const next = files.next;
+    files.next = '';
+    if (next === 'error') return Promise.reject(Object.assign(new Error('Không ghi được file vào chỗ đã chọn'), { code: 'storage' }));
+    if (next === 'hold') return new Promise((resolve) => { files.release = () => resolve({ saved: true }); });
+    return Promise.resolve({ saved: next !== 'cancel' });
+  } };
+}
+/* Bảng Chia sẻ của iPhone khi chạy từ màn hình chính. share.next: tên lỗi cho lần mở kế tiếp; share.refuse: iOS luôn đòi cú chạm mới. */
+function fakeShareSheet(standalone) {
+  if (standalone) Object.defineProperty(navigator, 'standalone', { value: true, configurable: true });
+  const share = window.__share = { files: [], keys: [], asked: 0, next: '', refuse: false, can: true };
+  navigator.canShare = (data) => share.can && !!(data && data.files && data.files.length);
+  navigator.share = async (data) => {
+    share.asked += 1;
+    const error = share.refuse ? 'NotAllowedError' : share.next;
+    share.next = '';
+    if (error) throw new DOMException('giả lập', error);
+    share.keys = Object.keys(data);
+    share.files.push(...data.files);
+  };
+}
 const SPEECH = { web: fakeWebSpeech, none: noWebSpeech, native: fakeNativeSpeech };
 
 /* Mở một trang mới kèm bộ gom lỗi console/pageerror. extra.speech: 'web' (mặc định) | 'none' | 'native';
@@ -1182,6 +1209,31 @@ step('dien-thoai: bố cục 390px không tràn ngang, mind map đọc được'
   assert(await noOverflow(page), 'xoay ngang không tràn');
 });
 
+step('mindmap-anh-lon: sơ đồ rất lớn thì ảnh PNG vẫn trong mức iPhone tạo được, sơ đồ thường giữ nguyên độ nét', async (ctx) => {
+  const page = ctx.page = await open(WWW + '/', DESKTOP);
+  const sizes = await page.evaluate(async () => {
+    const host = document.createElement('div');
+    host.style.cssText = 'width:900px;height:500px';
+    document.body.appendChild(host);
+    const map = new window.MindMap(host);
+    const tree = (branches, leaves) => ({ title: 'Sơ đồ', children: Array.from({ length: branches }, (_, i) => ({ title: `Nhánh ${i}`,
+      children: Array.from({ length: leaves }, (__, j) => ({ title: `Ý con số ${j} của nhánh ${i}, viết dài cho giống lời nói thật`, children: [] })) })) });
+    const out = [];
+    for (const t of [tree(3, 3), tree(30, 12)]) {
+      map.setTree(t);
+      const b = map._bounds();
+      const view = new DataView(await (await map.exportPNG(2)).arrayBuffer());
+      out.push({ plain: Math.ceil(b.w + 48) * Math.ceil(b.h + 48), w: view.getUint32(16), h: view.getUint32(20) });
+    }
+    host.remove();
+    return out;
+  });
+  eq(sizes[0].w * sizes[0].h, sizes[0].plain * 4, 'sơ đồ thường xuất ở độ nét gấp đôi');
+  assert(sizes[1].plain * 4 > 16777216, `sơ đồ thử đủ lớn (${sizes[1].plain} điểm)`);
+  const area = sizes[1].w * sizes[1].h;
+  assert(area <= 16777216 && area > 15000000, `ảnh lớn được thu vừa mức: ${sizes[1].w}x${sizes[1].h}`);
+});
+
 step('mindmap-doi-cao: thanh địa chỉ hay bàn phím ảo chỉ đổi chiều cao thì sơ đồ giữ mức phóng to và ô đang sửa', async (ctx) => {
   await seedMeeting('Họp phóng to trên điện thoại');
   const page = ctx.page = await open(API + '/', PHONE);
@@ -1455,6 +1507,65 @@ step('doc-lap-ket-qua: sửa, đánh giá, học thuật ngữ, xuất file, tì
   assert(!(await page.textContent('#meeting-list')).includes('Họp đã đổi tên'), 'cuộc họp đã xóa không sống lại sau khi tải lại');
   eq(offOrigin(page), [], 'request ra ngoài gói ứng dụng');
 }, { allow: /Failed to load resource.*\/x\b|ERR_FILE_NOT_FOUND/ });
+
+step('doc-lap-xuat-file: app cài từ APK/IPA xuất file qua bảng lưu của máy, đúng nội dung; đóng bảng thì thôi, lỗi thì báo rõ', async (ctx) => {
+  const page = ctx.page = await open(null, PHONE, { speech: 'native', timezoneId: 'Asia/Ho_Chi_Minh' });
+  await page.context().addInitScript(fakeNativeFiles);
+  let downloads = 0;
+  page.on('download', () => { downloads += 1; });
+  await page.goto(WWW + '/');
+  await page.waitForSelector('#btn-new-meeting');
+  const title = 'Họp 1/2/2027: giá "mới"?';
+  await analyzeText(page, title, VI);
+  await waitResult(page, title);
+  const last = async (count) => {
+    await until(() => page.evaluate((n) => window.__files.saved.length === n, count), `plugin nhận file thứ ${count}`);
+    const file = await page.evaluate(() => window.__files.saved[window.__files.saved.length - 1]);
+    return Object.assign(file, { bytes: Buffer.from(file.data, 'base64') });
+  };
+  const toastIs = (pattern) => until(() => page.evaluate((p) => { const t = document.querySelector('#toast'); return !t.hidden && new RegExp(p).test(t.textContent); }, pattern), `thông báo ${pattern}`);
+  await page.tap('#btn-export-md');
+  const md = await last(1);
+  eq([md.name, md.type], ['Họp 1-2-2027- giá mới.md', 'text/markdown'], 'tên và kiểu file Markdown');
+  const text = md.bytes.toString('utf8');
+  assert(text.startsWith(`# ${title}\n`) && text.includes('## Sơ đồ tư duy') && text.includes('## Văn bản'), `nội dung Markdown: ${text.slice(0, 80)}`);
+  await toastIs('Đã lưu Họp 1-2-2027- giá mới\\.md');
+  const when = /^- Thời gian: (\d\d:\d\d \d\d\/\d\d\/\d{4})$/m.exec(text);
+  assert(when && (await page.textContent('#result-meta')).includes(when[1]), `biên bản ghi giờ trên máy như ở trang kết quả: ${(/- Thời gian.*/.exec(text) || [''])[0]}`);
+  await page.tap('#mm-export-svg');
+  const svg = await last(2);
+  eq([svg.name, svg.type], ['Họp 1-2-2027- giá mới-mindmap.svg', 'image/svg+xml'], 'tên và kiểu file SVG');
+  assert(svg.bytes.toString('utf8').startsWith('<svg'), 'nội dung SVG');
+  await page.tap('#mm-export-png');
+  const png = await last(3);
+  eq([png.name, png.type, png.bytes.subarray(1, 4).toString()], ['Họp 1-2-2027- giá mới-mindmap.png', 'image/png', 'PNG'], 'ảnh PNG');
+  // người dùng đóng bảng lưu: không báo lỗi, không báo đã lưu
+  await page.evaluate(() => { document.querySelector('#toast').hidden = true; window.__files.next = 'cancel'; });
+  await page.tap('#btn-export-md');
+  await last(4);
+  await page.waitForTimeout(150);
+  assert(await page.isHidden('#toast'), 'đóng bảng lưu thì im lặng');
+  await page.evaluate(() => { window.__files.next = 'error'; });
+  await page.tap('#mm-export-svg');
+  await toastIs('Không ghi được file vào chỗ đã chọn');
+  // bấm lặp khi bảng lưu còn mở: chỉ một yêu cầu, xong thì xuất tiếp được
+  await page.evaluate(() => { window.__files.next = 'hold'; });
+  await page.tap('#mm-export-png');
+  await last(6);
+  await page.tap('#mm-export-png');
+  await page.waitForTimeout(150);
+  eq(await page.evaluate(() => window.__files.saved.length), 6, 'bấm lặp không mở bảng lưu thứ hai');
+  await page.evaluate(() => window.__files.release());
+  await toastIs('Đã lưu .*png');
+  // tiêu đề rất dài, nhiều dấu: tên file không quá mức 255 byte của máy, không cắt giữa một chữ
+  await page.fill('#result-title', 'Họp tổng kết điều chỉnh '.repeat(8).trim());
+  await page.press('#result-title', 'Tab');
+  await until(() => page.evaluate(() => document.querySelector('#meeting-list li .title').textContent.startsWith('Họp tổng kết')), 'đổi tiêu đề');
+  await page.tap('#mm-export-svg');
+  const long = await last(7);
+  assert(Buffer.byteLength(long.name) <= 200 && /^Họp tổng kết điều chỉnh .*-mindmap\.svg$/.test(long.name) && !long.name.includes('\ufffd'), `tên file dài: ${long.name}`);
+  eq(downloads, 0, 'không dùng liên kết tải về (khung ứng dụng bỏ qua)');
+});
 
 step('doc-lap-hoc: thuật ngữ tự sửa, cỡ tóm tắt theo thói quen người dùng, tìm lại trong bản ghi cũ', async (ctx) => {
   const page = ctx.page = await open(WWW + '/', DESKTOP);
@@ -2174,6 +2285,65 @@ step('iphone-tab-rieng-tu: Safari không cho cất Blob và khai sai thời lư�
   const saved = await page.evaluate(async () => { const b = await (await fetch(document.querySelector('#result-audio').src)).blob(); return { size: b.size, type: b.type }; });
   assert(saved.size > 20000 && /^audio\//.test(saved.type), `file nghe lại: ${JSON.stringify(saved)}`);
   assert(!/Không lưu được/.test(await page.textContent('#toast')), 'không báo lỗi lưu');
+});
+
+step('iphone-xuat-file: bản ở màn hình chính iPhone xuất file qua bảng Chia sẻ; mở bằng Safari thì tải về như thường', async (ctx) => {
+  const page = ctx.page = await openIphone();
+  await page.addInitScript(fakeShareSheet, true);
+  let downloads = 0;
+  page.on('download', () => { downloads += 1; });
+  await loadIphone(page);
+  await page.evaluate(() => {
+    const draw = window.MindMap.prototype.exportPNG;
+    window.__drawn = 0;
+    window.MindMap.prototype.exportPNG = function exportPNG(scale) { window.__drawn += 1; return draw.call(this, scale); };
+  });
+  await analyzeText(page, 'Họp trên iPhone', VI);
+  await waitResult(page, 'Họp trên iPhone');
+  const share = (patch) => page.evaluate((p) => Object.assign(window.__share, p).asked, patch || {});
+  const shared = (count) => until(() => page.evaluate((n) => window.__share.files.length === n, count), `bảng Chia sẻ nhận file thứ ${count}`);
+  const file = () => page.evaluate(async () => { const f = window.__share.files[window.__share.files.length - 1]; return { name: f.name, type: f.type, head: (await f.slice(0, 40).text()) }; });
+  await page.tap('#btn-export-md');
+  await shared(1);
+  const md = await file();
+  eq([md.name, md.type], ['Họp trên iPhone.md', 'text/markdown'], 'tên và kiểu file');
+  assert(md.head.startsWith('# Họp trên iPhone'), 'nội dung Markdown');
+  eq(await page.evaluate(() => window.__share.keys), ['files'], 'chỉ gửi file: kèm tiêu đề là iOS lưu thêm một file chữ');
+  // người dùng đóng bảng Chia sẻ
+  await share({ next: 'AbortError' });
+  await page.evaluate(() => { document.querySelector('#toast').hidden = true; });
+  await page.tap('#mm-export-svg');
+  await until(async () => (await share()) === 2, 'đã mở bảng Chia sẻ');
+  await page.waitForTimeout(150);
+  assert(await page.isHidden('#toast'), 'đóng bảng Chia sẻ thì im lặng');
+  // vẽ ảnh lâu quá, iOS đòi cú chạm mới: nhắc bấm lại, lần sau đưa luôn ảnh đã vẽ
+  await share({ next: 'NotAllowedError' });
+  await page.tap('#mm-export-png');
+  await until(() => page.evaluate(() => /Bấm nút xuất thêm một lần nữa/.test(document.querySelector('#toast').textContent)), 'nhắc bấm lại');
+  await page.tap('#mm-export-png');
+  await shared(2);
+  eq([(await file()).name, await page.evaluate(() => window.__drawn)], ['Họp trên iPhone-mindmap.png', 1], 'ảnh đưa ra ở lần chạm sau, không vẽ lại');
+  eq(downloads, 0, 'không dùng liên kết tải về');
+  // vẫn bị từ chối, hoặc iOS không nhận file: quay về cách tải thường
+  await share({ refuse: true });
+  await page.tap('#mm-export-png');
+  await until(async () => (await share()) === 5, 'bị từ chối lần đầu');
+  await page.waitForTimeout(100);
+  let [dl] = await Promise.all([page.waitForEvent('download'), page.tap('#mm-export-png')]);
+  eq(dl.suggestedFilename(), 'Họp trên iPhone-mindmap.png', 'bị từ chối hai lần liền thì tải thường');
+  await share({ refuse: false, can: false });
+  [dl] = await Promise.all([page.waitForEvent('download'), page.tap('#mm-export-svg')]);
+  eq(dl.suggestedFilename(), 'Họp trên iPhone-mindmap.svg', 'không chia sẻ được file thì tải thường');
+  // mở bằng Safari (chưa thêm vào màn hình chính): liên kết tải về chạy tốt, không đổi
+  const tab = await openIphone();
+  await tab.addInitScript(fakeShareSheet, false);
+  await loadIphone(tab);
+  await analyzeText(tab, 'Họp trong Safari', VI);
+  await waitResult(tab, 'Họp trong Safari');
+  [dl] = await Promise.all([tab.waitForEvent('download'), tab.tap('#btn-export-md')]);
+  eq([dl.suggestedFilename(), await tab.evaluate(() => window.__share.asked)], ['Họp trong Safari.md', 0], 'trong Safari thì tải về');
+  eq(tab.errors, [], 'không lỗi trong Safari');
+  await tab.context().close();
 });
 
 step('iphone-mat-mang: chưa tải được bộ nhận dạng thì vẫn ghi, báo rõ, có mạng lại thì chuyển bản ghi thành văn bản', async (ctx) => {

@@ -1,6 +1,6 @@
 {
   "name": "mic-to-mindmap-mobile",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Ứng dụng di động Mic to Mindmap (Capacitor): nói ra văn bản, tự tóm tắt và vẽ sơ đồ tư duy ngay trên máy, không cần AI",
   "scripts": {

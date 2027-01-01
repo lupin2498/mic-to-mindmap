@@ -117,6 +117,33 @@ def test_android_registers_the_speech_plugin():
     assert "Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU" in plugin
 
 
+def test_native_save_plugin():
+    """Khung ứng dụng (WebView) bỏ qua liên kết tải về: nút xuất phải đi qua plugin M2MFiles ở cả hai hệ."""
+    app_js = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "plugins.M2MFiles.save(" in app_js
+    java = MOBILE / "android" / "app" / "src" / "main" / "java" / "vn" / "mictomindmap" / "app"
+    activity = (java / "MainActivity.java").read_text(encoding="utf-8")
+    assert activity.index("registerPlugin(FilesPlugin.class)") < activity.index("super.onCreate(")
+    android = (java / "FilesPlugin.java").read_text(encoding="utf-8")
+    assert '@CapacitorPlugin(name = "M2MFiles")' in android
+    assert set(re.findall(r"@PluginMethod\s+public void (\w+)\(", android)) == {"save"}
+    # Capacitor cất mọi tham số của lệnh đang chờ vào Bundle khi bảng lưu che ứng dụng: còn nội dung file (cỡ 1 MB) trong đó thì
+    # Android đóng ứng dụng (TransactionTooLargeException), nên phải bỏ ra trước khi mở bảng
+    assert android.index('call.getData().remove("data")') < android.index("startActivityForResult(")
+    callback = re.search(r'startActivityForResult\(call, intent, "(\w+)"\)', android).group(1)
+    assert re.search(rf"@ActivityCallback\s+private void {callback}\(PluginCall call, ActivityResult result\)", android)
+    assert '"wt"' in android, "đè lên file cũ dài hơn phải xóa hết phần cũ"
+    ios = MOBILE / "ios" / "App" / "App"
+    swift = (ios / "FilesPlugin.swift").read_text(encoding="utf-8")
+    assert 'public let jsName = "M2MFiles"' in swift
+    assert set(re.findall(r'CAPPluginMethod\(name: "(\w+)"', swift)) == set(re.findall(r"@objc func (\w+)\(_ call: CAPPluginCall\)", swift)) == {"save"}
+    assert "popoverPresentationController" in swift, "iPad: thiếu chỗ neo là ứng dụng bị đóng"
+    assert "registerPluginInstance(FilesPlugin())" in (ios / "MainViewController.swift").read_text(encoding="utf-8")
+    # bảng Chia sẻ có mục "Lưu hình ảnh": thiếu lời giải thích này là iOS đóng ứng dụng ngay khi chọn
+    with open(ios / "Info.plist", "rb") as handle:
+        assert plistlib.load(handle)["NSPhotoLibraryAddUsageDescription"].strip()
+
+
 def test_ios_registers_the_speech_plugin():
     app = MOBILE / "ios" / "App" / "App"
     plugin = (app / "SpeechPlugin.swift").read_text(encoding="utf-8")
@@ -132,7 +159,7 @@ def test_ios_registers_the_speech_plugin():
     assert scene.get("customClass") == "MainViewController" and scene.get("customModule") == "App"
     # file Swift mới phải nằm trong danh sách biên dịch của Xcode, nếu không ứng dụng dựng xong vẫn thiếu plugin
     project = (MOBILE / "ios" / "App" / "App.xcodeproj" / "project.pbxproj").read_text(encoding="utf-8")
-    for name in ("SpeechPlugin.swift", "MainViewController.swift"):
+    for name in ("SpeechPlugin.swift", "FilesPlugin.swift", "MainViewController.swift"):
         assert f"/* {name} in Sources */," in project and f"path = {name};" in project, name
     ids = re.findall(r"^\t\t([0-9A-F]{24}) /\* .*? \*/ = \{", project, flags=re.M)
     assert len(ids) == len(set(ids)), "mã đối tượng trùng trong project.pbxproj"

@@ -765,7 +765,10 @@
     };
   }
   async function exportMarkdown(id) {
-    return engine.meetingMarkdown(publicMeeting(await meetingOr404(id), true));
+    const meeting = publicMeeting(await meetingOr404(id), true);
+    meeting.created_at = new Date(meeting.created_at).toLocaleString('vi-VN',      // giờ trên máy, như ở trang kết quả
+      { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' });
+    return engine.meetingMarkdown(meeting);
   }
 
   // --------------------------------------------------------------- định tuyến
