@@ -98,6 +98,17 @@ _ASSIGN_FILLERS = _plain_index("assign_fillers")
 _ASSIGN_HANDOVER = _plain_index("assign_handover")
 _ASSIGN_VERBS = _plain_index("assign_verbs")
 _ASSIGN_PAST = _plain_index("assign_past")
+_ASSIGN_ROLES = _plain_index("assign_roles")
+_ASSIGN_EVERYONE = _plain_index("assign_everyone")
+_ASSIGN_REQUEST = _plain_index("assign_request")
+_TOPIC_HEADS = _plain_index("topic_heads")
+ASSIGN_HONORIFICS = HONORIFICS | set(DATA["assign_honorifics"])
+ASSIGN_TELL = set(DATA["assign_tell"])
+ASSIGN_NOT_AFTER = set(DATA["assign_not_after"])
+ASSIGN_MOTION = set(DATA["assign_motion"])
+ASSIGN_FAVOR = set(DATA["assign_favor"])
+TOPIC_BLANK = set(DATA["topic_blank"])
+ORDINAL_HEADS = set(DATA["ordinal_heads"])
 ASSIGN_ENDINGS = set(DATA["assign_endings"])
 ASSIGN_NOT_BEFORE = set(DATA["assign_not_before"])
 DUE_TAIL = set(DATA["due_tail"])
@@ -108,6 +119,13 @@ _DECISION_PLAIN = _plain_index("decision_cues")
 DECISION_NOW = set(DATA["decision_now"])
 # người được gọi tên rồi giao việc: "bình ơi em...", không phải người nói tự xưng "chị lan ơi em..."
 _CALLED_PRONOUNS = {"em", "bạn", "cậu", "con", "cháu"}
+# người nhờ: "giúp anh", "hộ em"
+_ASKERS = {"anh", "chị", "em", "tôi", "mình", "tui", "cô", "chú", "bác", "thầy", "sếp", "với", "tớ", "con", "cháu"}
+# đang nói trong buổi họp "hôm nay", "tuần này" thì có thể là việc vừa làm, chưa chắc là hạn
+_NOW_TIMES = {"hôm nay", "sáng nay", "trưa nay", "tuần này"}
+_SPEAKERS = {"em", "anh", "chị", "tôi", "mình", "tớ", "tui"}
+# "lên kế hoạch cho tuần sau": thời gian là nội dung việc, bỏ đi thì câu cụt
+_DUE_IS_OBJECT = {"cho", "của", "về", "với"}
 
 _DUE_RE = DUE_RE
 # từ đứng ngay trước cụm thời gian cho biết đó là hạn chót ("hạn là cuối tuần", "chậm nhất thứ sáu")
@@ -117,6 +135,7 @@ _ORDINAL_DAYS = {"thứ hai", "thứ ba", "thứ tư", "thứ năm", "thứ sáu
 _TERMINAL = ".,;:… "
 _CLOSERS = "\"'”’)]»"
 
+TOPIC_WORDS = 12     # phần nêu việc đứng trước tên ("danh sách học sinh khối tám thì cô yến lập") dài hơn mức này là một câu khác
 MAX_SUMMARY = 12
 MAX_DECISIONS = 6
 MAX_ACTIONS = 12     # cuộc họp giao nhiều việc: không cắt bớt việc đã rõ người hoặc hạn
@@ -207,6 +226,12 @@ def _marked_due(low: str, start: int, found: str) -> bool:
     return bool(before) and before[-1] in _DEADLINE_WORDS
 
 
+def _counted(before: str) -> bool:
+    """"lớp thứ hai", "vòng thứ ba": số thứ tự, không phải ngày trong tuần."""
+    words = ws_words(before)
+    return bool(words) and strip_punct(words[-1]) in ORDINAL_HEADS
+
+
 def find_due(sentence: str) -> str:
     """Hạn chót trong câu: cụm thời gian đầu tiên có dấu hiệu hạn chót, không có thì cụm thời gian đầu tiên."""
     text = normalize_ws(sentence)
@@ -222,7 +247,7 @@ def find_due(sentence: str) -> str:
         if end < len(low) and is_word_char(low[end]):
             continue
         found = low[start:end]
-        if found in _ORDINAL_DAYS and (start == 0 or low[end:end + 3] == " là"):
+        if found in _ORDINAL_DAYS and (start == 0 or low[end:end + 3] == " là" or _counted(low[:start])):
             continue
         result = text[start:end] if same else found
         if _marked_due(low, start, found):
@@ -328,9 +353,36 @@ def _delegation_span(low: list[str], end: int, owner_parts: list[str]) -> tuple[
     return -1, -1
 
 
-def _spoken_name(bare: list[str], low: list[str], i: int, honor: int, participants: list[str]) -> tuple[int, str, str]:
-    """Tên người hay bộ phận đứng ở vị trí i: (số từ, nhãn, loại); không có thì (0, "", ""). Bộ nhận dạng viết tên bằng chữ
-    thường nên phải nhận bằng danh sách tên gọi, không dựa vào chữ hoa."""
+def _verb_follows(low: list[str], j: int) -> bool:
+    """Ngay sau tên là việc phải làm: "viết bài", "đi xem mẫu", "xuống kho kiểm tra"."""
+    n = len(low)
+    if j >= n:
+        return False
+    if match_at(low, j, _ASSIGN_VERBS) > 0:
+        return True
+    if low[j] in ASSIGN_MOTION:
+        for k in range(j + 1, min(j + 4, n)):
+            if match_at(low, k, _ASSIGN_VERBS) > 0:
+                return True
+    return False
+
+
+def _skip_fillers(low: list[str], j: int) -> tuple[int, bool]:
+    """Bỏ "thì", "sẽ", "nhớ", "giúp" đứng giữa tên và việc: (vị trí mới, có lời yêu cầu hay không)."""
+    asked = False
+    while j < len(low):
+        size = match_at(low, j, _ASSIGN_FILLERS)
+        if size == 0:
+            break
+        if low[j] not in GAP_WORDS:
+            asked = True
+        j += size
+    return j, asked
+
+
+def _spoken_name(bare: list[str], low: list[str], i: int, honor: int, participants: list[str], asked: bool) -> tuple[int, str, str]:
+    """Người hay bộ phận nhận việc đứng ở vị trí i: (số từ, nhãn, loại); không có thì (0, "", ""). Bộ nhận dạng viết tên bằng chữ
+    thường nên phải nhận bằng danh sách tên gọi, không dựa vào chữ hoa. Loại "guess": tên lạ đứng sau xưng hô, chưa chắc là tên."""
     n = len(low)
     size, label = 0, ""
     for name in participants:
@@ -341,17 +393,29 @@ def _spoken_name(bare: list[str], low: list[str], i: int, honor: int, participan
     if size > 0:
         return size, label, "participant"
     prefix = bare[honor] + " " if honor >= 0 else ""
+    size = match_at(low, i, _ASSIGN_ROLES)
+    if size > 0:
+        label = " ".join(bare[i:i + size])
+        if i + size < n and low[i + size] in GIVEN_NAMES and (i + size + 1 >= n or (low[i + size] + " " + low[i + size + 1]) not in PAIRS):
+            label += " " + capitalize_first(bare[i + size])   # "bác sĩ hùng"
+            size += 1
+        return size, prefix + label if prefix else capitalize_first(label), "org"
+    if honor < 0:
+        size = match_at(low, i, _ASSIGN_EVERYONE)
+        if size > 0:
+            return size, capitalize_first(" ".join(bare[i:i + size])), "all"
+    paired = i + 1 < n and (low[i] + " " + low[i + 1]) in PAIRS   # "trung tâm", "thành lập": một từ hai tiếng, không phải tên người
     for size in (2, 1):
         if i + size > n:
             continue
         ok = low[i] in GIVEN_NAMES or (honor >= 0 and low[i] in HONOR_NAMES) or (i + 1 < n and low[i + 1] == "ơi")
         if size == 2:
-            ok = low[i] in GIVEN_NAMES and (low[i + 1] in GIVEN_NAMES or low[i + 1] == "anh")
+            ok = low[i] in GIVEN_NAMES and (low[i + 1] in GIVEN_NAMES or low[i + 1] == "anh") and not (paired and honor < 0)
         elif ok and low[i] not in GIVEN_NAMES and (low[i] in NOT_NAMES or low[i] in STOPWORDS or low[i] in HONORIFICS):
             ok = honor >= 0 and low[i] in HONOR_NAMES
         last = i + size - 1
-        if ok and last + 1 < n and (low[last] + " " + low[last + 1]) in COMPOUNDS:
-            ok = False   # "thành lập", "công bố": một từ hai tiếng, không phải tên người
+        if ok and last + 1 < n and (low[last] + " " + low[last + 1]) in PAIRS:
+            ok = False
         if ok:
             return size, prefix + " ".join(capitalize_first(w) for w in bare[i:i + size]), "name"
     if honor < 0:
@@ -361,97 +425,185 @@ def _spoken_name(bare: list[str], low: list[str], i: int, honor: int, participan
                 j = i + unit + more
                 if j >= n or low[j - 1] in NOT_NAMES or low[j - 1] in HONORIFICS or low[j - 1] in STOPWORDS:
                     break
-                k = j
-                while k < n and match_at(low, k, _ASSIGN_FILLERS) > 0:
-                    k += match_at(low, k, _ASSIGN_FILLERS)
-                if k < n and match_at(low, k, _ASSIGN_VERBS) > 0 and (low[j - 1] + " " + low[j]) not in COMPOUNDS:
+                k = _skip_fillers(low, j)[0]
+                if _verb_follows(low, k) and (low[j - 1] + " " + low[j]) not in COMPOUNDS:
                     return unit + more, capitalize_first(" ".join(bare[i:j])), "org"
+    elif not paired and len(low[i]) >= 2 and low[i].isalpha() and low[i] not in NOT_NAMES and low[i] not in STOPWORDS \
+            and low[i] not in ASSIGN_HONORIFICS and low[i] not in GENERIC and (asked or low[i] not in NOT_NAMES_AFTER_HONORIFIC) \
+            and match_at(low, i, _ASSIGN_VERBS) == 0 and match_at(low, i, _ASSIGN_FILLERS) == 0:
+        return 1, prefix + capitalize_first(bare[i]), "guess"
     return 0, "", ""
 
 
-def _spoken_assignment(sentence: str, participants: list[str]) -> tuple[str, str, int, bool]:
-    """Giao việc miệng, không có từ giao việc: "lan viết lại bài trước thứ sáu", "bình ơi em liên hệ khách", "đội kho kiểm kê lại".
-    Trả (người nhận, loại, vị trí việc bắt đầu, chắc chắn); không phải thì ("", "", -1, False)."""
-    none = ("", "", -1, False)
+_NO_ASSIGNMENT = ("", "", -1, False, (0, 0))
+
+
+def _assignment_starts(low: list[str], lead: int) -> list[tuple[int, int, bool]]:
+    """Những chỗ có thể nêu người nhận việc: (vị trí, hết phần nêu việc đứng trước, có lời nhờ hay giao).
+    "danh sách thì | cô yến lập", "nhờ | thầy dũng làm", "việc sơn tủ để | bác thắng lo", "phần này | tuấn kiểm tra"."""
+    n = len(low)
+    starts = [(lead, lead, False)]
+    named = lead < n and match_at(low, lead, _TOPIC_HEADS) > 0
+    for p in range(lead, n - 1):
+        cue = match_at(low, p, _ASSIGN_REQUEST)
+        if cue > 0:
+            if low[p] in ASSIGN_TELL and p > lead:
+                continue   # "anh tuấn bảo lan gửi": kể lại lời người khác
+            if low[p] == "để" and p > lead and (p - lead > TOPIC_WORDS or not named and low[p - 1] not in GAP_WORDS):
+                continue   # "gửi sớm để lan kiểm tra": mục đích, không phải giao việc
+            starts.append((p + cue, p, True))
+        elif p - lead < 2:
+            continue
+        elif low[p] == "thì":
+            starts.append((p + 1, p, False))
+        elif (named and p - lead <= TOPIC_WORDS and (low[p] in ASSIGN_HONORIFICS or low[p] in GIVEN_NAMES)
+              and low[p - 1] not in ASSIGN_NOT_BEFORE and (low[p - 1] + " " + low[p]) not in PAIRS):   # "môi | trường xuất bản"
+            starts.append((p, p, False))
+    return starts
+
+
+def _without(low: list[str], phrase: str) -> list[str]:
+    """Bỏ một cụm từ khỏi câu: "báo cáo tuần trước thứ sáu" bỏ hạn "trước thứ sáu" thì không còn "tuần trước"."""
+    parts = [p for p in [strip_punct(w).lower() for w in ws_words(phrase)] if p]
+    for i in range(len(low) - len(parts) + 1):
+        if parts and low[i:i + len(parts)] == parts:
+            return low[:i] + [""] + low[i + len(parts):]
+    return low
+
+
+def _polite(low: list[str], end: int) -> bool:
+    """Câu kết bằng lời nhờ: "... nhé", "... giúp", "... giùm chị"."""
+    return (low[-1] in ASSIGN_ENDINGS or low[end - 1] in ASSIGN_ENDINGS
+            or (end > 1 and low[end - 1] in _ASKERS and low[end - 2] in ASSIGN_FAVOR))
+
+
+def _spoken_assignment(sentence: str, participants: list[str], settled: bool = False) -> tuple[str, str, int, bool, tuple[int, int]]:
+    """Giao việc bằng miệng: "lan viết lại bài trước thứ sáu", "bình ơi em liên hệ khách", "nhờ thầy dũng làm phiếu đề xuất",
+    "danh sách học sinh thì cô yến lập".
+
+    Trả (người nhận, loại, vị trí việc bắt đầu, chắc chắn, phần nêu việc đứng trước tên: từ vị trí nào tới vị trí nào).
+    settled: đã biết câu này giao việc cho ai, chỉ cần tìm chỗ việc bắt đầu."""
     words = ws_words(sentence)
     n = len(words)
     if n < 4:
-        return none
+        return _NO_ASSIGNMENT
     bare = [strip_punct(w) for w in words]
     low = [b.lower() for b in bare]
-    i = 0
-    while i < n and match_at(low, i, _ASSIGN_LEADS) > 0:
-        i += match_at(low, i, _ASSIGN_LEADS)
-    honor = -1
-    if i < n and low[i] in HONORIFICS:
-        honor = i
-        i += 1
-    if i >= n:
-        return none
-    size, label, kind = _spoken_name(bare, low, i, honor, participants)
-    if size == 0:
-        return none
-    j = i + size
-    called = False
-    if j < n and low[j] == "ơi":
-        called = True
-        j += 1
-        if j < n and (low[j] in HONORIFICS or low[j] in _CALLED_PRONOUNS):
-            if low[j] != low[honor] if honor >= 0 else low[j] not in _CALLED_PRONOUNS:
-                return none   # "chị lan ơi em gửi rồi": người nói tự xưng
-            j += 1
-    asked = False
-    while j < n and match_at(low, j, _ASSIGN_FILLERS) > 0:
-        if low[j] not in GAP_WORDS:
-            asked = True
-        j += match_at(low, j, _ASSIGN_FILLERS)
-    if j >= n or match_at(low, j, _ASSIGN_VERBS) == 0:
-        return none
-    handover = match_at(low, j, _ASSIGN_HANDOVER)
-    if handover > 0 and j + handover < n and match_at(low, j + handover, _ASSIGN_VERBS) > 0:
-        j += handover   # "em phụ trách liên hệ nhà cung cấp": việc là "liên hệ nhà cung cấp"
-    if n - j < 2:
-        return none
     end = n
-    while end > j and low[end - 1] in TRAIL_WORDS:
+    while end > 1 and low[end - 1] in TRAIL_WORDS:
         end -= 1
-    if low[end - 1] == "rồi" or find_phrase(low, _ASSIGN_PAST) >= 0:
-        return none   # chuyện đã xong
-    sure = called or (asked and honor >= 0) or low[n - 1] in ASSIGN_ENDINGS or find_due(sentence) != ""
-    return label, kind, j, sure
+    due = find_due(sentence)
+    if low[end - 1] == "rồi" or find_phrase(_without(low, due), _ASSIGN_PAST) >= 0:
+        return _NO_ASSIGNMENT   # chuyện đã xong
+    polite = _polite(low, end)
+    lead = 0
+    timed = False
+    while lead < n:
+        size = match_at(low, lead, _ASSIGN_LEADS)
+        if size == 0 and not timed:   # "sáng mai lan gửi báo giá", "trước thứ sáu thì phòng kế toán nộp..."
+            for k in range(min(5, n - lead - 3), 0, -1):
+                if _DUE_RE.fullmatch(" ".join(low[lead:lead + k])):
+                    size, timed = k, True
+                    break
+        if size == 0:
+            break
+        lead += size
+    dated = due != "" and not (timed and due.lower() in _NOW_TIMES)   # "sáng nay anh tuấn gửi báo giá": có thể là chuyện đã làm
+    for at, until, asked in _assignment_starts(low, lead):
+        i = at
+        honor = -1
+        if i < n and low[i] in ASSIGN_HONORIFICS and match_at(low, i, _ASSIGN_ROLES) == 0:   # "bác sĩ": "bác" không phải xưng hô
+            honor = i
+            i += 1
+        if i >= n:
+            continue
+        size, label, kind = _spoken_name(bare, low, i, honor, participants, asked)
+        if size == 0:
+            continue
+        j = i + size
+        called = j < n and low[j] == "ơi"
+        if called:
+            j += 1
+            if j < n and (low[j] in HONORIFICS or low[j] in _CALLED_PRONOUNS):
+                if low[j] != low[honor] if honor >= 0 else low[j] not in _CALLED_PRONOUNS:
+                    return _NO_ASSIGNMENT   # "chị lan ơi em gửi rồi": người nói tự xưng
+                j += 1
+        j, told = _skip_fillers(low, j)
+        if asked and low[at - 1] == "nhờ" and ("mà" in low[j:] or "nên" in low[j:]):
+            continue   # "nhờ anh tuấn hỗ trợ mà xong sớm": kể công, không phải nhờ việc
+        topic = (lead, until)
+        while topic[1] > lead and (low[topic[1] - 1] in DELEGATION_FILLERS or low[topic[1] - 1] in _SPEAKERS):
+            topic = (lead, topic[1] - 1)   # "phần này thì em | nhờ anh tuấn"
+        named = match_at(low, lead, _TOPIC_HEADS) > 0 or (until > lead and low[until - 1] in GAP_WORDS)
+        if topic[1] - lead < 2 or topic[1] - lead > TOPIC_WORDS or (asked and not named and n - j >= 2):
+            topic = (0, 0)   # "mình gửi file rồi | nhờ tuấn gọi lại cho khách": phần trước là câu khác
+        if not _verb_follows(low, j):
+            handed = asked and low[at - 1] != "để" and low[at - 1] not in ASSIGN_TELL and kind != "guess"
+            if not handed or j < n and low[j] in ASSIGN_NOT_AFTER:
+                continue
+            if n - j < 2 and topic[1] == 0:
+                continue
+            return label, kind, j, True, topic
+        verb = match_at(low, j, _ASSIGN_VERBS)
+        if verb > 0 and j + verb < n and (low[j + verb] in ("là", "rằng") or (low[j + verb] == "lại" and j + verb + 1 < n and low[j + verb + 1] == "là")):
+            return _NO_ASSIGNMENT   # "anh tú báo là chiều nay mưa": thuật lại lời nói
+        handover = match_at(low, j, _ASSIGN_HANDOVER)
+        # "khoa lo phần âm thanh" là nhận việc; "lan lo không kịp" là lo lắng
+        takes = handover > 0 and (low[j] != "lo" or (j + 1 < n and match_at(low, j + 1, _TOPIC_HEADS) > 0))
+        if handover > 0 and j + handover < n and _verb_follows(low, j + handover):
+            j += handover   # "em phụ trách liên hệ nhà cung cấp": việc là "liên hệ nhà cung cấp"
+        if n - j < 2 and topic[1] == 0:
+            continue
+        # "các bạn", "mọi người" kèm phần nói trước thường là lời dẫn trong bài nói ("nếu hay thì các bạn theo dõi nhé")
+        sure = (called or (asked and (kind != "all" or low[at - 1] != "để")) or (polite and (kind != "all" or topic[1] == 0))
+                or (told and honor >= 0))
+        if not sure and dated:
+            sure = kind != "all" or due.lower() not in _NOW_TIMES
+        if not sure and takes:
+            sure = kind != "all"
+        if not (sure or settled) and (kind in ("guess", "all") or (topic[1] > 0 and until == at)):
+            continue   # chỉ có tên lạ, hay "cái máy anh tuấn mua": chưa đủ dấu hiệu giao việc
+        return label, "name" if kind == "guess" else "org" if kind == "all" else kind, j, sure, topic
+    return _NO_ASSIGNMENT
 
 
 def _split_assignments(sentence: str, participants: list[str]) -> list[tuple[str, str, str]]:
-    """Nhiều việc nói liền trong một câu: "lan viết bài trước thứ sáu | còn tuấn thì gọi cho khách". Trả [(đoạn, người, hạn)];
-    câu chỉ có một việc thì trả []."""
+    """Nhiều việc nói liền trong một câu: "lan viết bài trước thứ sáu | còn tuấn thì gọi cho khách"; hoặc câu nói trước dính vào
+    lời giao việc: "vậy là chỉ đủ hai tuần | bạn ngọc lập đề nghị mua dầu hôm nay". Trả [(đoạn, người, hạn)]; cả câu chỉ là một
+    việc thì trả []."""
     words = ws_words(sentence)
     n = len(words)
     low = [strip_punct(w).lower() for w in words]
     heads = {_name_parts(name)[0] for name in participants if _name_parts(name)}
+    whole = _spoken_assignment(sentence, participants)
     parts: list[tuple[str, str, str]] = []
     begin = 0
     owner = ""
     for p in range(4, n - 3):
-        if p - begin < 4 or (low[p - 1] in ASSIGN_NOT_BEFORE or low[p - 1] in HONORIFICS or low[p - 1] in ASSIGN_LEADS):
+        if p - begin < 4 or (low[p - 1] in ASSIGN_NOT_BEFORE or low[p - 1] in ASSIGN_HONORIFICS or low[p - 1] in ASSIGN_LEADS):
             continue
-        if low[p] not in ASSIGN_LEADS and low[p] not in HONORIFICS and low[p] not in GIVEN_NAMES and low[p] not in heads:
+        led = low[p] in ASSIGN_LEADS or low[p] in ASSIGN_HONORIFICS
+        unit = match_at(low, p, _ORG_UNITS) > 0 or match_at(low, p, _ASSIGN_ROLES) > 0
+        if not led and not unit and low[p] not in GIVEN_NAMES and low[p] not in heads:
+            continue
+        if (low[p - 1] + " " + low[p]) in PAIRS:
+            continue   # "liên hệ trung | tâm kiểm định"
+        who, kind, _, sure, topic = _spoken_assignment(" ".join(words[p:]), participants)
+        if not who:
             continue
         before = " ".join(words[begin:p])
-        # tên trần không có "còn", "anh" đứng trước: chỉ tách khi việc trước đã nói trọn ("... trước thứ sáu | tuấn gọi cho khách"),
-        # kẻo "liên hệ trung | tâm kiểm định", "nhờ | tuấn kiểm tra" bị coi là hai việc
-        if low[p] not in ASSIGN_LEADS and low[p] not in HONORIFICS and low[p - 1] not in TRAIL_WORDS and low[p - 1] not in ASSIGN_ENDINGS:
-            due = find_due(before)
-            if not due or not before.lower().endswith(due.lower()):
-                continue
-        who, kind, _, _ = _spoken_assignment(" ".join(words[p:]), participants)
-        if not who or (kind == "org" and low[p] not in ASSIGN_LEADS):
-            continue
-        head, _, _ = locate_owner(before, participants)
-        if not head:
-            head = _spoken_assignment(before, participants)[0]
-        if not head:
-            continue
-        parts.append((before, head, find_due(before)))
+        head = locate_owner(before, participants)[0] or _spoken_assignment(before, participants)[0]
+        if head:
+            # tên trần không có "còn", "anh" đứng trước: chỉ tách khi việc trước đã nói trọn ("... trước thứ sáu | tuấn gọi cho khách"),
+            # kẻo "nhờ | tuấn kiểm tra" bị coi là hai việc
+            closed = low[p - 1] in TRAIL_WORDS or low[p - 1] in ASSIGN_ENDINGS
+            if not closed and (not led or (kind == "org" and low[p] not in ASSIGN_LEADS)):
+                due = find_due(before)
+                if not due or not before.lower().endswith(due.lower()):
+                    continue
+            parts.append((before, head, find_due(before)))
+        elif begin > 0 or not sure or topic[1] > 0 or (whole[0] and whole[4][1] > 0):
+            continue   # phần đứng trước là tên việc ("phần in ấn quý ba tuấn lo nhé"), không phải câu khác
         begin = p
         owner = who
     if begin == 0:
@@ -469,7 +621,7 @@ def locate_owner(sentence: str, participants: list[str]) -> tuple[str, str, bool
     named = _locate_named(sentence, participants)
     if named[2]:
         return named
-    who, kind, _, sure = _spoken_assignment(sentence, participants)   # giao việc bằng miệng, tên viết thường
+    who, kind, _, sure, _ = _spoken_assignment(sentence, participants)   # giao việc bằng miệng, tên viết thường
     return (who, kind, True) if sure else named
 
 
@@ -730,7 +882,14 @@ def classify(sentences: list[Sentence], participants: list[str]) -> set[str]:
         s.parts = []
         if s.question or s.greeting or s.ntok < 4:
             continue
-        who, who_kind, _, who_sure = _spoken_assignment(s.text, participants)
+        who, who_kind, _, who_sure, _ = _spoken_assignment(s.text, participants)
+        pieces: list[tuple[str, str, str]] = []
+        if not who:   # lời giao việc nằm sau một câu khác nói liền
+            pieces = _split_assignments(s.text, participants)
+            if pieces:
+                who = pieces[0][1]
+                who_kind = _spoken_assignment(pieces[0][0], participants)[1]
+                who_sure = True
         if who_sure:
             assigned += 1
             known.add(_name_parts(who)[-1])
@@ -740,6 +899,8 @@ def classify(sentences: list[Sentence], participants: list[str]) -> set[str]:
                 loose.append((s, who, who_kind))
             continue
         owner, kind, sure = locate_owner(s.text, participants)
+        if pieces and not sure:
+            owner, kind, sure = who, who_kind, True
         if not (strong > 0 or weak >= 2 or sure) and who:
             loose.append((s, who, who_kind))
         if strong > 0 or weak >= 2 or sure:
@@ -747,8 +908,8 @@ def classify(sentences: list[Sentence], participants: list[str]) -> set[str]:
                 owner, kind = who, who_kind
             s.action = True
             s.owner = owner
-            s.due = find_due(s.text)
-            s.parts = _split_assignments(s.text, participants) if owner else []
+            s.due = pieces[0][2] if pieces else find_due(s.text)
+            s.parts = pieces or (_split_assignments(s.text, participants) if owner else [])
             if kind == "name":
                 for word in ws_words(owner):
                     bare = strip_punct(word).lower()
@@ -860,6 +1021,34 @@ def summary_limit(sentences: list[Sentence], style: dict | None) -> int:
 
 
 # ------------------------------------------------------------ việc cần làm
+def _cut_favor(low: list[str], start: int, end: int) -> int:
+    """Bỏ lời nhờ ở cuối: "gửi lại file | giúp anh nhé", "đặt thêm sữa | giùm chị"."""
+    while end - start > 2:
+        last = low[end - 1]
+        if last in ASSIGN_FAVOR or last in ASSIGN_ENDINGS or last in TRAIL_WORDS:
+            end -= 1
+        elif last in _ASKERS and low[end - 2] in ASSIGN_FAVOR:
+            end -= 2
+        else:
+            break
+    return end
+
+
+def _join_topic(topic: list[str], body: list[str], due: str) -> str:
+    """Việc nói trước, người nhận nói sau: "danh sách học sinh thì cô yến lập" -> "Danh sách học sinh: lập";
+    "việc sơn tủ để bác thắng lo" -> "Sơn tủ". Trả "" nếu không ghép được."""
+    low = [strip_punct(w).lower() for w in body]
+    head = [strip_punct(w).lower() for w in topic]
+    if not head or " ".join(head) in TOPIC_BLANK or " ".join(head) in due.lower():
+        return " ".join(body) if len(body) >= 2 else ""
+    if head[0] in TASK_LEADS and len(head) > 2:
+        topic = topic[1:]
+    size = match_at(low, 0, _ASSIGN_HANDOVER) if low else 0
+    if size == len(low) or (len(low) == 1 and low[0] in ("làm", "xử", "nhận")) or low == ["xử", "lý"]:
+        return " ".join(topic)
+    return " ".join(topic) + ": " + " ".join(body)
+
+
 def make_task(sentence: str, owner: str, due: str) -> str:
     """Rút câu giao việc thành đầu việc: bỏ "<ai> sẽ/cần/phải" ở đầu, cụm "giao cho <ai>" và hạn chót ở cuối
     (người phụ trách và hạn đã có cột riêng)."""
@@ -888,21 +1077,26 @@ def make_task(sentence: str, owner: str, due: str) -> str:
                         if modal > 0:
                             start = j + modal
                     break
+    topic: list[str] = []
+    spoken = False
     if owner and start == 0:
-        who, _, at, _ = _spoken_assignment(cleaned, [owner])   # "bình ơi em phụ trách ...", "còn anh tuấn thì gọi ..."
+        who, _, at, _, (left, right) = _spoken_assignment(cleaned, [owner], True)   # "bình ơi em phụ trách ...", "còn anh tuấn thì gọi ..."
         if who and _name_parts(who) == owner_parts:
-            start = at
+            start, spoken = at, True
+            topic = words[left:right]
     if start == 0 and n > 0:
         j = match_at(low, 0, _SUBJECTS)
         if j < n:
             modal = match_at(low, j, _MODALS)
             if modal > 0:
                 start = j + modal
-    end = n
+    end = _cut_favor(low, start, n)
     if due:
         parts = [p for p in [strip_punct(w).lower() for w in ws_words(due)] if p]
         size = len(parts)
-        if size > 0 and end - size > start:
+        if spoken and low[start:end] == parts:
+            end = start   # "phần in ấn giao cho bình trước thứ sáu": sau tên chỉ có hạn
+        elif size > 0 and end - size > start and low[end - size - 1] not in _DUE_IS_OBJECT:
             ok = True
             for k in range(size):
                 if low[end - size + k] != parts[k]:
@@ -914,6 +1108,11 @@ def make_task(sentence: str, owner: str, due: str) -> str:
                 while (end - 1 > start + 1 and (low[end - 1] in DUE_PREPOSITIONS or low[end - 1] in DUE_TAIL)
                        and (low[end - 2] + " " + low[end - 1]) not in COMPOUNDS):
                     end -= 1
+    if spoken:
+        end = _cut_favor(low, start, end)
+        joined = _join_topic(topic, words[start:end], due)
+        if joined:
+            return truncate(capitalize_first(strip_terminal(joined)), ITEM_CHARS)
     if owner_parts and start == 0:
         cue, after = _delegation_span(low, end, owner_parts)
         if cue >= 0:
@@ -1316,7 +1515,8 @@ def _firm_action(sentence: Sentence, item: dict) -> bool:
     nhận, hoặc có ít nhất hai dấu hiệu giao việc."""
     if item["due"]:
         return True
-    if _spoken_assignment(sentence.text, [item["owner"]] if item["owner"] else [])[0]:
+    who, _, _, sure, topic = _spoken_assignment(sentence.text, [item["owner"]] if item["owner"] else [])
+    if who and (sure or topic[1] == 0):
         return True
     words = sentence.words
     strong, weak = _action_strength(words)

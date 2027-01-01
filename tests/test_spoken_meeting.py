@@ -81,3 +81,51 @@ def test_lecture_has_no_tasks_or_decisions():
 def test_verb_phrase_is_not_cut_as_a_topic_change():
     sentence = "Thống nhất là ca đêm tạm chuyển sang khu lắp ráp trong hai tuần."
     assert split_sentences(sentence) == [sentence]
+
+
+@pytest.mark.parametrize("sentence, owner, task, due", [
+    # nói việc trước, nói người sau
+    ("danh sách học sinh thì cô yến lập và gửi cho tôi trước thứ năm", "cô Yến", "Danh sách học sinh: lập và gửi cho tôi", "trước thứ năm"),
+    ("còn phần gạch lát nền thì chị oanh đi xem mẫu ở cửa hàng cuối tuần này", "chị Oanh", "Phần gạch lát nền: đi xem mẫu ở cửa hàng", "cuối tuần này"),
+    ("việc sơn tủ để bác thắng lo", "bác Thắng", "Sơn tủ", ""),
+    ("phần in ấn giao cho bình trước thứ sáu", "Bình", "Phần in ấn", "trước thứ sáu"),
+    ("phần này tuấn kiểm tra lại giúp anh nhé", "Tuấn", "Kiểm tra lại", ""),
+    ("nếu khách không trả lời thì chị lan gọi lại nhé", "chị Lan", "Nếu khách không trả lời: gọi lại", ""),
+    # nhờ, giao, để, đề nghị
+    ("nhờ thầy dũng làm phiếu đề xuất sửa chữa trong tuần này", "thầy Dũng", "Làm phiếu đề xuất sửa chữa", "trong tuần này"),
+    ("nhờ chị hoa phô tô đề thi cho lớp mười hai", "chị Hoa", "Phô tô đề thi cho lớp mười hai", ""),
+    ("để anh lực mang máy xay đi bảo hành trong tuần này", "anh Lực", "Mang máy xay đi bảo hành", "trong tuần này"),
+    ("đề nghị phòng kế toán gửi bảng lương trước ngày hai mươi lăm", "Phòng kế toán", "Gửi bảng lương", "trước ngày hai mươi lăm"),
+    ("phân công lan viết bài giới thiệu sản phẩm", "Lan", "Viết bài giới thiệu sản phẩm", ""),
+    # thời gian nói trước; gọi theo chức danh; cả nhóm; tên lạ sau xưng hô
+    ("sáng mai lan gửi báo giá cho khách nhé", "Lan", "Gửi báo giá cho khách", "sáng mai"),
+    ("nhờ bác sĩ hùng xem lại phác đồ của bệnh nhân giường số năm", "Bác sĩ Hùng", "Xem lại phác đồ của bệnh nhân giường số năm", ""),
+    ("mọi người gửi báo cáo tuần trước thứ sáu nhé", "Mọi người", "Gửi báo cáo tuần", "trước thứ sáu"),
+    ("cái hợp đồng thuê kho anh khiêm gửi lại trước thứ tư nha", "anh Khiêm", "Cái hợp đồng thuê kho: gửi lại", "trước thứ tư"),
+    # lời nhờ ở đuôi, hạn nằm trước lời nhờ, câu khác nói liền phía trước
+    ("thảo đặt thêm năm thùng sữa trước mười giờ sáng nay giùm chị", "Thảo", "Đặt thêm năm thùng sữa", "trước mười giờ sáng nay"),
+    ("khoa ơi em gọi bên chống thấm tới khảo sát trong ngày mai nhé", "Khoa", "Gọi bên chống thấm tới khảo sát", "trong ngày mai"),
+    ("vậy là chỉ đủ hai tuần bạn ngọc lập đề nghị mua dầu hôm nay", "bạn Ngọc", "Lập đề nghị mua dầu", "hôm nay"),
+    ("cô hạnh phụ trách lớp thứ hai", "cô Hạnh", "Phụ trách lớp thứ hai", ""),          # "lớp thứ hai": số thứ tự, không phải hạn
+])
+def test_ways_people_hand_out_work(sentence, owner, task, due):
+    assert _tasks("hôm nay mình bàn về kế hoạch tháng tới\n" + sentence + "\ncòn lại thì vẫn như tuần trước") == [(owner, task, due)]
+
+
+@pytest.mark.parametrize("sentence", [
+    "nhờ anh tuấn hỗ trợ mà việc này xong sớm",                     # kể công
+    "anh tú báo là chiều nay trời mưa",                             # thuật lại lời nói
+    "em hỏi thì anh tuấn báo là sáng mai mới có hàng",
+    "sáng nay anh tuấn gửi báo giá cho khách",                      # việc đã làm
+    "cái máy anh tuấn mua bị hỏng",
+    "trung tâm gửi kết quả xét nghiệm cho bệnh nhân trong ngày mai",  # "trung tâm" không phải người tên Trung Tâm
+    "anh định gửi lại vào thứ sáu",                                 # "định" là dự định
+    "mọi người làm việc rất vất vả tuần này",
+])
+def test_sentences_that_only_mention_people(sentence):
+    assert _tasks("hôm nay mình bàn về kế hoạch tháng tới\n" + sentence + "\ncòn lại thì vẫn như tuần trước") == []
+
+
+@pytest.mark.parametrize("due", ["trong ngày mai", "trước chiều nay", "hai giờ chiều mai", "trước ngày mùng năm tháng một"])
+def test_deadline_keeps_every_word(due):
+    assert find_due("anh tuấn gửi báo giá " + due + " nhé") == due

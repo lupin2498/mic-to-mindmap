@@ -243,6 +243,33 @@ def _aimed_cases(rng: random.Random) -> list[dict]:
     return cases
 
 
+def _handed_out(rng: random.Random, count: int = 800) -> list[str]:
+    """Câu giao việc ghép ngẫu nhiên từ các danh sách từ của chính bộ máy: lời nhờ, tên, chức danh, động từ, hạn, lời đệm."""
+    dues = ["trước thứ sáu", "thứ hai", "hôm nay", "trong ngày mai", "ngày hai mươi", "hai giờ chiều mai", "hạn là thứ năm", "tuần sau", "sáng nay"]
+    things = ["bài viết mới", "báo cáo quý ba", "phần in ấn", "danh sách học sinh", "trung tâm kiểm định", "lớp thứ hai", "việc đó", "số liệu tuần trước"]
+
+    def pick(key: str) -> str:
+        return rng.choice(DATA[key])
+
+    def person() -> str:
+        honor = rng.choice(["", "", "anh ", "chị ", "dì ", "bác sĩ "])
+        return rng.choice([pick("assign_roles"), pick("assign_everyone"), pick("org_units") + " kế toán", "anh " + pick("honor_names"), "chị khiêm",
+                           honor + pick("given_names"), honor + pick("given_names"), honor + pick("given_names"), pick("given_names") + " ơi em"])
+
+    def clause() -> str:
+        words = [pick("assign_leads") if rng.random() < .2 else "", rng.choice(dues) if rng.random() < .15 else "",
+                 rng.choice([rng.choice(things), pick("topic_blank"), pick("topic_heads") + " " + rng.choice(things)]) if rng.random() < .35 else "",
+                 rng.choice(["thì", "để", pick("assign_request")]) if rng.random() < .4 else "", person(),
+                 pick("assign_fillers") if rng.random() < .3 else "", pick("assign_motion") if rng.random() < .15 else "",
+                 pick("assign_handover") if rng.random() < .15 else "", pick("assign_verbs") if rng.random() < .85 else "",
+                 rng.choice(["là", "lại là", "mà", "rồi"]) if rng.random() < .08 else "", rng.choice(things),
+                 pick("assign_favor") + " chị" if rng.random() < .2 else "", rng.choice(dues) if rng.random() < .5 else "",
+                 pick("assign_endings") if rng.random() < .3 else "", pick("assign_past") if rng.random() < .05 else ""]
+        return " ".join(word for word in words if word)
+
+    return [clause() + (" " + clause() if rng.random() < .25 else "") for _ in range(count)]
+
+
 def _cases() -> list[dict]:
     rng = random.Random(SEED)
     pool = _sentences()
@@ -264,6 +291,12 @@ def _cases() -> list[dict]:
     for sentence in MEETING.split("\n"):
         cases.append({"fn": "owner", "text": sentence, "participants": []})
         cases.append({"fn": "due", "text": sentence})
+    handed = _handed_out(random.Random(SEED + 5))
+    for k, sentence in enumerate(handed):
+        cases.append({"fn": "owner", "text": sentence, "participants": ["Lan", "Nguyễn Văn Bình", "Phòng kế toán"][:k % 4]})
+        cases.append({"fn": "due", "text": sentence})
+    for k in range(0, len(handed), 8):
+        cases.append({"fn": "analyze", "text": "\n".join(handed[k:k + 8]), "title": "", "participants": [], "language": "vi"})
     cases.append({"fn": "analyze", "text": long_text * 3, "title": "Họp dài", "participants": ["Tuấn", "Hà"], "language": "vi"})
     cases.append({"fn": "analyze", "text": long_text.replace(".", "").replace(",", "").lower(), "title": "", "participants": [],
                   "language": "auto"})
