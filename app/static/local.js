@@ -81,6 +81,7 @@
             const db = request.result;
             // tab khác nâng cấp cấu trúc: nhả kết nối để không chặn, lần gọi sau sẽ mở lại
             db.onversionchange = () => { db.close(); opening = null; };
+            db.onclose = () => { opening = null; };
             resolve(db);
           };
           request.onerror = () => reject(request.error || new Error('Không mở được kho dữ liệu trên máy'));
@@ -90,8 +91,18 @@
       }
       return opening;
     }
+    /* iPhone cắt kết nối tới kho dữ liệu khi ứng dụng nằm nền lâu; từ đó kết nối cũ chỉ còn báo lỗi, tới khi tải lại
+       trang. Mở lại rồi làm lại đúng một lần: giao dịch bị cắt ngang thì chưa ghi gì. */
+    const cut = (error) => !!error && (error.name === 'InvalidStateError' || error.name === 'UnknownError');
+    function link(work) {
+      return open().then(work).catch((error) => {
+        if (!cut(error)) throw error;
+        opening = null;
+        return open().then(work);
+      });
+    }
     function run(store, mode, work) {
-      return open().then((db) => new Promise((resolve, reject) => {
+      return link((db) => new Promise((resolve, reject) => {
         let result;
         const tx = db.transaction(store, mode);
         tx.oncomplete = () => resolve(result);
@@ -103,7 +114,7 @@
     }
     return {
       kind: 'indexeddb',
-      ready: () => open(),
+      ready: () => link((db) => db),
       get: (store, key) => run(store, 'readonly', (s) => s.get(key)),
       all: (store) => run(store, 'readonly', (s) => s.getAll()),
       put: (store, value) => run(store, 'readwrite', (s) => s.put(value)).then((key) => {
@@ -112,7 +123,7 @@
       }),
       del: (store, key) => run(store, 'readwrite', (s) => s.delete(key)),
       // ghi đè một bản ghi chỉ khi nó còn đó, kiểm và ghi trong cùng một giao dịch; trả về false nếu nó đã bị xóa
-      replace: (store, value) => open().then((db) => new Promise((resolve, reject) => {
+      replace: (store, value) => link((db) => new Promise((resolve, reject) => {
         let found = false;
         const tx = db.transaction(store, 'readwrite');
         tx.oncomplete = () => resolve(found);
@@ -127,6 +138,7 @@
     };
   }
   let store = null;
+  let worked = false;            // kho thật đã từng mở được trong lần chạy này
   function db() {
     if (!store) {
       let usable = false;
@@ -144,7 +156,9 @@
   function io(op) {
     const current = db();
     if (current.kind !== 'indexeddb') return op(current);
-    return current.ready().then(() => op(current), () => {
+    return current.ready().then(() => { worked = true; return op(current); }, (error) => {
+      // đang dùng kho thật mà mở lại chưa được: báo lỗi để người dùng thử lại, đừng lặng lẽ đổi sang kho trống
+      if (worked) throw error;
       if (store === current) store = memoryStore();
       return op(store);
     });

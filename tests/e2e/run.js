@@ -1714,6 +1714,44 @@ step('doc-lap-nhap-file-som: vừa mở app đã chọn file, plugin chưa kịp
   eq((await nativeCalls(old, 'fileTranscribe')).length, 0, 'không gọi nhận dạng');
 });
 
+step('doc-lap-mat-ket-noi-kho: iPhone cắt kết nối kho dữ liệu khi app nằm nền, quay lại vẫn lưu và mở được', async (ctx) => {
+  const page = ctx.page = await open(null, PHONE, { speech: 'native' });
+  await page.addInitScript(() => {
+    window.__links = [];
+    const real = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function (...args) {
+      if (window.__refuse > 0) { window.__refuse -= 1; throw new DOMException('Connection to Indexed Database server lost. Refresh the page to try again', 'UnknownError'); }
+      const request = real.apply(this, args);
+      request.addEventListener('success', () => window.__links.push(request.result));
+      return request;
+    };
+  });
+  await page.goto(WWW + '/');
+  await analyzeText(page, 'Họp trước khi khóa máy');
+  await waitResult(page, 'Họp trước khi khóa máy');
+  const cut = () => page.evaluate(() => { for (const link of window.__links.splice(0)) link.close(); });
+  await cut();
+  await page.fill('#edit-summary', '- Sửa sau khi mở khóa máy');
+  await page.tap('#btn-save-analysis');
+  await until(async () => (await page.textContent('#save-analysis-msg')).trim() !== '', 'có trả lời sau khi bấm lưu');
+  assert(/^Đã lưu/.test(await page.textContent('#save-analysis-msg')), `lưu được sau khi mất kết nối: ${await page.textContent('#save-analysis-msg')} ${await page.textContent('#toast')}`);
+  // vừa mất kết nối vừa chưa mở lại được ngay: báo lỗi, không lặng lẽ chuyển sang kho tạm rồi mất hết khi tải lại trang
+  await cut();
+  await page.evaluate(() => { window.__refuse = 2; });
+  eq(await page.evaluate(() => window.M2MLocal.request('GET', '/api/meetings').then((list) => list.length, () => 'báo lỗi')), 'báo lỗi', 'không trả về kho trống');
+  eq(await page.evaluate(() => window.M2MLocal.storageKind()), 'indexeddb', 'vẫn dùng kho thật');
+  await page.evaluate(() => { window.__refuse = 0; });
+  await page.tap('.tab[data-tab="record"]');
+  await page.fill('#meeting-title', '');
+  await analyzeText(page, 'Họp sau khi mở khóa');
+  await waitResult(page, 'Họp sau khi mở khóa');
+  await page.reload();
+  await page.waitForSelector('#meeting-list li:has-text("Họp sau khi mở khóa")');
+  await page.tap('#meeting-list li:has-text("Họp trước khi khóa máy")');
+  await waitResult(page, 'Họp trước khi khóa máy');
+  eq(await page.inputValue('#edit-summary'), '- Sửa sau khi mở khóa máy', 'bản sửa còn đó');
+});
+
 step('doc-lap-sua-chua-luu: lưu tóm tắt không làm mất bản ghi đang sửa; xóa xong không đóng nhầm cuộc họp vừa mở', async (ctx) => {
   const page = ctx.page = await open(WWW + '/', PHONE, { speech: 'native' });
   page.on('dialog', (d) => d.accept());

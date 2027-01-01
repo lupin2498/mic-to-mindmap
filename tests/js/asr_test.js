@@ -396,3 +396,23 @@ test('file rỗng, file không phải âm thanh: báo lỗi định dạng, khô
     await assert.rejects(collect(source), { code: 'format' }, name);
   }
 });
+
+test('cắt đoạn: máy bận, các khúc âm thanh tới muộn và dồn cục thì đoạn cắt ra vẫn y hệt', () => {
+  for (const rate of [RATE, 44100, 48000]) {
+    const k = rate / RATE;                                                   // scene() đếm theo 16 kHz
+    const talk = scene(40 * k, [[1, 4], [4.4, 9], [11, 11.3], [14, 33], [33.7, 38]].map(([a, b]) => [a * k, b * k]));
+    const run = (sizes) => {
+      const segmenter = new core.Segmenter(), resampler = new core.Resampler(rate), out = [];
+      for (let at = 0, n = 0; at < talk.length; n++) {
+        const size = sizes[n % sizes.length];
+        out.push(...segmenter.push(resampler.push(talk.subarray(at, at + size))));
+        at += size;
+      }
+      out.push(...segmenter.push(resampler.flush()), ...segmenter.flush());
+      return out;
+    };
+    const steady = run([4096]);
+    assert.ok(steady.length >= 2);
+    for (const sizes of [[128], [1, 200000, 3, 4096], [talk.length]]) assert.deepEqual(run(sizes), steady, `${rate} Hz, khúc ${sizes}`);
+  }
+});
