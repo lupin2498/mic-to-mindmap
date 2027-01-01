@@ -213,6 +213,10 @@
   function showTab(name) {
     $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
     $$('.panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
+    // Trang đang cuộn xuống dưới (nút phân tích nằm cuối thẻ Ghi âm) thì quay lên đầu thẻ mới: không thì kết quả hiện ra từ
+    // giữa chừng, không thấy tiêu đề và ý chính
+    const above = $('.tabs').getBoundingClientRect().top - $('.topbar').offsetHeight - 8;
+    if (above < 0) window.scrollBy(0, above);
     if (name === 'learning') loadLearning();
     if (name === 'result' && state.mindmap && state.current) state.mindmap.fit();
     if (name === 'record' && state.liveMap && !$('#live-preview').hidden) state.liveMap.fit();
@@ -1266,12 +1270,35 @@
     line.innerHTML = m.status === 'error' ? '' : '<div class="spinner"></div>';
     line.append(document.createTextNode(m.status === 'error' ? `Lỗi: ${m.error || 'không rõ'}` : `${statusLabel(m.status)}…`));
   }
+  /* Việc dài, hạn dài thì ô cao thêm cho đọc được hết, thay vì phải kéo ngang trong ô một dòng. Ô đang ẩn thì chưa đo được:
+     lúc thẻ kết quả hiện ra hay xoay máy, ResizeObserver đo lại. */
+  function fitHeight(box) {
+    if (!box.clientWidth) return;
+    box.style.height = 'auto';
+    box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+  }
+  const fitTasks = () => $$('#actions-table textarea').forEach(fitHeight);
+  if (window.ResizeObserver) {
+    let width = 0;
+    new ResizeObserver(() => {
+      const now = $('#actions-table').clientWidth;
+      if (now !== width) { width = now; fitTasks(); }
+    }).observe($('#actions-table'));
+  }
   function actionRow(item) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td><input type="text" class="a-task" aria-label="Việc cần làm"></td><td><input type="text" class="a-owner" aria-label="Người phụ trách"></td><td><input type="text" class="a-due" aria-label="Hạn"></td><td><button class="icon-btn" title="Xóa việc này" aria-label="Xóa việc này">✕</button></td>';
-    tr.querySelector('.a-task').value = item.task || '';
-    tr.querySelector('.a-owner').value = item.owner || '';
-    tr.querySelector('.a-due').value = item.due || '';
+    const cell = (name, label) => `<td><textarea rows="1" class="a-${name}" aria-label="${label}" enterkeyhint="done"></textarea></td>`;
+    tr.innerHTML = cell('task', 'Việc cần làm') + cell('owner', 'Người phụ trách') + cell('due', 'Hạn')
+      + '<td><button class="icon-btn" title="Xóa việc này" aria-label="Xóa việc này">✕</button></td>';
+    for (const name of ['task', 'owner', 'due']) {
+      const box = tr.querySelector(`.a-${name}`);
+      box.value = item[name] || '';
+      box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); box.blur(); } });
+      box.addEventListener('input', () => {
+        if (/[\r\n]/.test(box.value)) box.value = box.value.replace(/\s*[\r\n]+\s*/g, ' ');   // dán nhiều dòng: một việc vẫn là một dòng
+        fitHeight(box);
+      });
+    }
     tr.querySelector('button').addEventListener('click', () => tr.remove());
     return tr;
   }
@@ -1309,6 +1336,7 @@
     const tbody = $('#actions-table tbody');
     tbody.innerHTML = '';
     (a.action_items || []).forEach((item) => tbody.appendChild(actionRow(item)));
+    fitTasks();
     $('#edit-keywords').value = (a.keywords || []).join(', ');
     $('#edit-transcript').value = m.transcript || '';
     $('#transcript-source').textContent = m.transcript_source ? `(${sourceLabel(m.transcript_source)})` : '';
@@ -1338,7 +1366,7 @@
       mindmap: state.mindmap.getTree(),
     };
   }
-  $('#btn-add-action').addEventListener('click', () => { $('#actions-table tbody').appendChild(actionRow({})); });
+  $('#btn-add-action').addEventListener('click', () => { $('#actions-table tbody').appendChild(actionRow({})); fitTasks(); });
   $('#btn-save-analysis').addEventListener('click', async () => {
     if (!state.current) return;
     try {

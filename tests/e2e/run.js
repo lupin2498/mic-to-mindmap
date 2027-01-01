@@ -1181,8 +1181,6 @@ step('dien-thoai: bố cục 390px không tràn ngang, mind map đọc được'
   for (const size of [PHONE, { width: 320, height: 640 }]) {
     await page.setViewportSize(size);
     assert(await noOverflow(page), `màn hình ${size.width}px không tràn ngang`);
-    const narrow = await page.evaluate(() => Array.from(document.querySelectorAll('.a-task, .a-owner, .a-due')).map((n) => `${n.className} ${n.clientWidth}px`).filter((t) => parseInt(t.split(' ')[1], 10) < 90));
-    eq(narrow, [], `đọc được người phụ trách và hạn trên màn hình ${size.width}px`);
   }
   // bàn phím ảo mở, màn hình còn 340px: ô đang gõ không bị đầu trang che
   await page.setViewportSize({ width: 360, height: 340 });
@@ -1207,6 +1205,75 @@ step('dien-thoai: bố cục 390px không tràn ngang, mind map đọc được'
   await page.setViewportSize({ width: 844, height: 390 });
   await page.tap('.tab[data-tab="result"]');
   assert(await noOverflow(page), 'xoay ngang không tràn');
+});
+
+step('dau-trang: kết quả luôn hiện từ tiêu đề, dù trước đó trang đang cuộn xuống dưới', async (ctx) => {
+  await seedMeeting('Cuộc họp thứ nhất'); await seedMeeting('Cuộc họp thứ hai');
+  const seen = (page) => page.evaluate(() => {
+    const r = document.querySelector('#result-title').getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + 20, r.top + r.height / 2);
+    return { y: Math.round(r.top), cao: window.innerHeight, che: !top || top.id !== 'result-title', cuon: Math.round(window.scrollY) };
+  });
+  const atTop = async (page, why) => {
+    const at = await seen(page);
+    assert(!at.che && at.y > 0 && at.y < at.cao / 2, `${why} (${JSON.stringify(at)})`);
+  };
+  const phone = ctx.page = await open(API + '/', PHONE);
+  await phone.evaluate(() => { for (let d = document.querySelector('#manual-transcript').closest('details'); d; d = d.parentElement.closest('details')) d.open = true; });
+  await phone.fill('#meeting-title', 'Dán ở cuối trang');
+  await phone.fill('#manual-transcript', VI);
+  await phone.evaluate(() => document.querySelector('#btn-analyze-text').scrollIntoView({ block: 'center' }));
+  assert(await phone.evaluate(() => window.scrollY > 200), 'nút phân tích nằm sâu dưới trang');
+  await phone.tap('#btn-analyze-text');
+  await waitResult(phone, 'Dán ở cuối trang');
+  await atTop(phone, 'phân tích xong thì thấy tiêu đề');
+  await phone.context().close();
+  // máy tính: đang đọc cuối cuộc họp này mà bấm sang cuộc họp khác
+  const page = ctx.page = await open(API + '/', DESKTOP);
+  await page.click('#meeting-list li:has-text("Cuộc họp thứ nhất")');
+  await waitResult(page, 'Cuộc họp thứ nhất');
+  await page.evaluate(() => window.scrollTo(0, 400));
+  assert((await seen(page)).y < 0, 'đã cuộn qua tiêu đề');
+  await page.click('#meeting-list li:has-text("Cuộc họp thứ hai")');
+  await waitResult(page, 'Cuộc họp thứ hai');
+  await atTop(page, 'mở cuộc họp khác thì thấy tiêu đề của nó');
+});
+
+step('bang-viec: đọc được trọn việc, người phụ trách và hạn ở mọi cỡ màn hình; một việc luôn là một dòng', async (ctx) => {
+  await seedMeeting('Bảng việc dễ đọc', ['hôm nay mình họp về kế hoạch tháng tới',
+    'nhờ anh tuấn gọi lại cho từng khách hàng cũ ở khu vực phía nam xem có đặt tiếp không trước ngày mùng năm tháng một nhé',
+    'chị lan gửi báo giá cho khách trong tuần này nhé'].join('\n'));
+  const page = ctx.page = await open(API + '/', DESKTOP);
+  await page.click('#meeting-list li:has-text("Bảng việc dễ đọc")');
+  await waitResult(page, 'Bảng việc dễ đọc');
+  const cut = () => page.evaluate(() => Array.from(document.querySelectorAll('.a-task, .a-owner, .a-due'))
+    .filter((n) => n.clientWidth < 90 || n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1)
+    .map((n) => `${n.className} ${n.clientWidth}x${n.clientHeight} (chữ ${n.scrollWidth}x${n.scrollHeight}): ${n.value}`));
+  const long = page.locator('.a-task').first();
+  assert((await long.inputValue()).length > 60 && (await page.locator('.a-due').first().inputValue()) === 'trước ngày mùng năm tháng một', 'việc dài và hạn dài để thử');
+  for (const width of [1280, 1024, 820, 390, 320, 1280]) {   // xoay máy, kéo cửa sổ: ô tự đo lại
+    await page.setViewportSize({ width, height: 800 });
+    await page.waitForTimeout(120);
+    eq(await cut(), [], `chữ bị cắt ở màn hình ${width}px`);
+    assert(await noOverflow(page), `màn hình ${width}px không tràn ngang`);
+  }
+  // mở cuộc họp lúc đang ở tab khác (ô đang ẩn, chưa đo được) rồi mới sang tab Kết quả
+  await page.click('.tab[data-tab="learning"]');
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.click('.tab[data-tab="result"]');
+  await until(async () => (await cut()).length === 0, 'ô đo lại khi tab Kết quả hiện ra');
+  // gõ thêm thì ô cao thêm; Enter kết thúc việc gõ chứ không chẻ đôi việc; dán nhiều dòng thì nối lại
+  const before = (await long.boundingBox()).height;
+  await long.fill('Gọi lại cho khách '.repeat(20).trim());
+  assert((await long.boundingBox()).height > before && !(await cut()).length, 'gõ dài thì ô cao thêm');
+  await long.press('Enter');
+  assert(!/\n/.test(await long.inputValue()) && await long.evaluate((n) => document.activeElement !== n), 'Enter không xuống dòng, bàn phím được thu lại');
+  await long.fill('Gửi hợp đồng\n  và hóa đơn\r\ncho khách');
+  eq(await long.inputValue(), 'Gửi hợp đồng và hóa đơn cho khách', 'dán nhiều dòng');
+  await page.click('#btn-save-analysis');
+  await until(() => page.evaluate(() => document.querySelector('#save-analysis-msg').textContent.includes('Đã lưu')), 'lưu bảng việc');
+  const saved = (await api('GET', `/api/meetings/${(await findMeeting('Bảng việc dễ đọc')).id}`)).data.analysis.action_items;
+  eq(saved.map((a) => a.task), ['Gửi hợp đồng và hóa đơn cho khách', 'Gửi báo giá cho khách'], 'việc đã lưu');
 });
 
 step('mindmap-anh-lon: sơ đồ rất lớn thì ảnh PNG vẫn trong mức iPhone tạo được, sơ đồ thường giữ nguyên độ nét', async (ctx) => {
