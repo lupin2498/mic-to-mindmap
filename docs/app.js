@@ -577,6 +577,14 @@
     if (rec.ctx) { rec.ctx.close().catch(() => {}); }
     rec.stream = null; rec.ctx = null; rec.analyser = null; rec.recorder = null; rec.chunks = [];
   }
+  /* Câu trình duyệt trả về là tiếng Anh ("Permission denied"): đổi sang câu nói được phải làm gì. */
+  function micProblem(err) {
+    const name = (err && err.name) || '';
+    if (name === 'NotAllowedError' || name === 'SecurityError') return 'Chưa được cấp quyền micro. Hãy cho phép dùng micro trong phần cài đặt rồi thử lại.';
+    if (name === 'NotFoundError') return 'Không tìm thấy micro trên máy này.';
+    if (name === 'NotReadableError' || name === 'AbortError') return 'Không mở được micro, có thể ứng dụng khác đang dùng. Hãy đóng ứng dụng đó rồi thử lại.';
+    return `Không truy cập được micro: ${(err && err.message) || name}`;
+  }
   /* Mở micro và bộ ghi file âm thanh. Trả về câu báo lỗi nếu không ghi được, '' nếu xong. */
   async function openAudio(provider) {
     try {
@@ -584,7 +592,7 @@
       rec.stream = await navigator.mediaDevices.getUserMedia(provider === 'local' ? asr.MICROPHONE : { audio: { echoCancellation: true, noiseSuppression: true } });
     } catch (err) {
       rec.stream = null;
-      return `Không truy cập được micro: ${err.message}`;
+      return micProblem(err);
     }
     rec.mime = pickMime();
     rec.chunks = [];
@@ -603,11 +611,20 @@
       toast(`Micro bị ngắt lúc ${at}, bản ghi đã dừng. Phần đã ghi vẫn được giữ.`, true);
     }));
     rec.recorder.ondataavailable = (e) => { if (e.data && e.data.size) rec.chunks.push(e.data); };
-    rec.recorder.start(1000);
-    rec.ctx = new (window.AudioContext || window.webkitAudioContext)();
-    rec.analyser = rec.ctx.createAnalyser();
-    rec.analyser.fftSize = 256;
-    rec.ctx.createMediaStreamSource(rec.stream).connect(rec.analyser);
+    try {
+      rec.recorder.start(1000);
+    } catch (err) {
+      releaseAudio();      // không nhả thì đèn micro sáng mãi mà không có bản ghi nào đang chạy
+      return `Trình duyệt không ghi âm được: ${err.message}`;
+    }
+    // Cột mức âm chỉ để nhìn: máy không mở được bộ đo thì vẫn ghi
+    try {
+      rec.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const analyser = rec.ctx.createAnalyser();
+      analyser.fftSize = 256;
+      rec.ctx.createMediaStreamSource(rec.stream).connect(analyser);
+      rec.analyser = analyser;
+    } catch (_) { rec.analyser = null; }
     return '';
   }
   /* Bật nhận dạng giọng nói trực tiếp. Ném lỗi nếu máy không cho (thiếu quyền, không có dịch vụ). */

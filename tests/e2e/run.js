@@ -448,6 +448,9 @@ step('mindmap: chọn, sửa chữ, thêm, xóa, thu gọn, zoom, xuất SVG và
   const s0 = await scale();
   await page.click('#mm-zoom-in');
   assert(await scale() > s0, 'phóng to');
+  const s1 = await scale();
+  await page.click('#mm-zoom-out');
+  assert(await scale() < s1, 'thu nhỏ');
   await page.mouse.move(box.x + 20, box.y + 20); await page.mouse.down(); await page.mouse.move(box.x + 120, box.y + 90, { steps: 4 }); await page.mouse.up();
   await page.click('#mm-fit');
   assert(Math.abs(await scale() - s0) < 0.01, 'vừa khung trả về tỉ lệ ban đầu');
@@ -694,6 +697,39 @@ step('ghi-am-bam-lap: bấm đúp nút ghi không mở hai luồng micro', async
   eq(await page.evaluate(() => !!window.__sr.active), false, 'nhận dạng tắt khi tạo cuộc họp mới');
   assert(await page.isHidden('#preview') && await page.isHidden('#live-transcript'), 'bản ghi dở bị hủy');
   eq(((await api('GET', '/api/meetings')).data || []).length, before, 'bản ghi đã hủy không được gửi đi');
+});
+
+step('ghi-am-micro-kho: micro bị từ chối thì nói phải làm gì bằng tiếng Việt; không mở được bộ đo mức âm thì vẫn ghi; bộ ghi không chạy thì nhả micro', async (ctx) => {
+  const page = ctx.page = await open(null, PHONE, { speech: 'none' });
+  await withFakeMic(page);
+  await page.addInitScript(() => {
+    const orig = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = (c) => (window.__deny ? Promise.reject(new DOMException('Permission denied', window.__deny)) : orig(c));
+  });
+  await page.goto(API + '/');
+  await page.waitForSelector('#btn-record');
+  const toast = () => page.textContent('#toast');
+  for (const [name, hint] of [['NotAllowedError', 'cấp quyền micro'], ['NotFoundError', 'Không tìm thấy micro'], ['NotReadableError', 'ứng dụng khác']]) {
+    await page.evaluate((n) => { window.__deny = n; }, name);
+    await page.click('#btn-record');
+    await until(async () => (await toast()).includes(hint), `câu báo cho ${name}`);
+    assert(!/denied/i.test(await toast()), `không lộ câu tiếng Anh: ${await toast()}`);
+    assert(!RECORDING.test(await recState(page)), 'không hiện đang ghi');
+  }
+  // bộ ghi từ chối chạy: báo lỗi và nhả micro
+  await page.evaluate(() => { window.__deny = ''; window.__start = MediaRecorder.prototype.start; MediaRecorder.prototype.start = () => { throw new Error('bo ghi hong'); }; });
+  await page.click('#btn-record');
+  await until(async () => (await toast()).includes('bo ghi hong'), 'báo bộ ghi không chạy');
+  eq(await liveTracks(page), 0, 'micro đã nhả');
+  // máy không mở được bộ đo mức âm: bản ghi vẫn phải chạy
+  await page.evaluate(() => { MediaRecorder.prototype.start = window.__start; window.AudioContext = window.webkitAudioContext = function () { throw new Error('het bo am thanh'); }; });
+  await page.click('#btn-record');
+  await waitRecording(page, 'vẫn ghi khi không có bộ đo mức âm');
+  await page.waitForTimeout(1200);
+  await page.click('#btn-stop');
+  await page.waitForSelector('#preview:not([hidden])');
+  eq(await liveTracks(page), 0, 'dừng xong thì nhả micro');
+  await page.click('#btn-discard');
 });
 
 step('ghi-am-ngat: micro bị ngắt giữa chừng thì dừng và giữ phần đã ghi; đóng trang khi còn bản ghi thì hỏi lại', async (ctx) => {
