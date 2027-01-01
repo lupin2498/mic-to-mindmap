@@ -5,6 +5,7 @@ import logging
 import math
 import mimetypes
 import shutil
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -211,6 +212,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             Path(audio_path).unlink(missing_ok=True)
         return Response(status_code=204)
 
+    audio_swap = threading.Lock()
+
     @app.post("/api/meetings/{meeting_id}/audio")
     def upload_audio(meeting_id: str, audio: UploadFile = File(...), duration_sec: float | None = Form(None),
                      live_transcript: str | None = Form(None), transcript_source: str | None = Form(None)) -> dict:
@@ -231,7 +234,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if target.stat().st_size == 0:
             target.unlink(missing_ok=True)
             raise HTTPException(400, "File âm thanh rỗng")
-        old_path, _ = db.get_meeting_audio_path(meeting_id)
         fields: dict[str, Any] = {"audio_path": str(target), "audio_mime": audio.content_type, "status": "recorded"}
         if duration_sec and math.isfinite(duration_sec) and 0 < duration_sec < MAX_DURATION_SEC:
             fields["duration_sec"] = float(duration_sec)
@@ -239,7 +241,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # form multipart đổi mọi dấu xuống dòng thành \r\n; để nguyên thì lần lưu sau bị tưởng là người dùng đã sửa
             fields["transcript"] = nfc(live_transcript).replace("\r\n", "\n").strip()
             fields["transcript_source"] = transcript_source if transcript_source in DRAFT_SOURCES else "browser"
-        db.update_meeting(meeting_id, **fields)
+        with audio_swap:  # hai lượt tải lên cùng lúc: lượt sau phải thấy file của lượt trước, không thì file đó nằm lại mãi
+            old_path, _ = db.get_meeting_audio_path(meeting_id)
+            db.update_meeting(meeting_id, **fields)
         if db.get_meeting(meeting_id) is None:
             target.unlink(missing_ok=True)  # cuộc họp bị xóa trong lúc đang tải lên
             raise HTTPException(404, "Không tìm thấy cuộc họp")
@@ -413,7 +417,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(Exception)
     async def unhandled(_, exc: Exception) -> JSONResponse:  # pragma: no cover - lưới an toàn
         log.exception("Lỗi không xử lý: %s", exc)
-        return JSONResponse(status_code=500, content={"detail": str(exc)})
+        # chi tiết (đường dẫn, câu lệnh SQL...) chỉ nằm trong nhật ký, không gửi ra ngoài
+        return JSONResponse(status_code=500, content={"detail": "Máy chủ gặp lỗi khi xử lý. Hãy thử lại; nếu vẫn lỗi, xem nhật ký của máy chủ."})
 
     return app
 

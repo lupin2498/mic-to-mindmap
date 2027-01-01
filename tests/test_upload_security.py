@@ -1,7 +1,13 @@
 """Tải file (tên lạ, rỗng, lớn, thay file cũ) và bảo mật cơ bản (path traversal, SQL injection, kiểu nội dung)."""
 import io
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from conftest import VI_TRANSCRIPT
+from fastapi.testclient import TestClient
+
+from app.db import Database
+from app.main import create_app
 
 
 def _new(client, title="Tải file") -> str:
@@ -123,3 +129,37 @@ def test_html_in_user_text_is_stored_verbatim_as_json(client):
     assert m.headers["content-type"].startswith("application/json") and m.json()["title"] == payload
     md = client.get(f"/api/meetings/{mid}/export.md")
     assert md.headers["content-type"].startswith("text/markdown")
+
+
+def test_two_uploads_at_once_leave_no_orphan_file(client, settings, monkeypatch):
+    """Bấm gửi hai lần: file của lượt trước phải bị thay, không nằm lại mãi trong thư mục âm thanh."""
+    meeting = client.post("/api/meetings", json={"title": "Gửi hai lần"}).json()
+    both_read = threading.Barrier(2)
+    original = Database.get_meeting_audio_path
+
+    def slow(self, meeting_id):
+        found = original(self, meeting_id)
+        try:
+            both_read.wait(timeout=0.6)      # hai lượt cùng đọc đường dẫn cũ trước khi có lượt nào ghi đường dẫn mới
+        except threading.BrokenBarrierError:
+            pass
+        return found
+
+    monkeypatch.setattr(Database, "get_meeting_audio_path", slow)
+    send = lambda data: client.post(f"/api/meetings/{meeting['id']}/audio", files={"audio": ("a.webm", io.BytesIO(data), "audio/webm")})
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(send, [b"lan mot", b"lan hai"]))
+    assert [r.status_code for r in replies] == [200, 200]
+    assert len(list(settings.audio_dir.glob(f"{meeting['id']}-*"))) == 1
+
+
+def test_internal_error_does_not_reveal_details(settings, monkeypatch):
+    def broken(self, *args, **kwargs):
+        raise RuntimeError("no such column: bi_mat (/srv/du-lieu/m2m.db)")
+
+    with TestClient(create_app(settings), raise_server_exceptions=False) as client:
+        monkeypatch.setattr(Database, "list_meetings", broken)
+        reply = client.get("/api/meetings")
+    assert reply.status_code == 500
+    assert "Máy chủ gặp lỗi" in reply.json()["detail"]
+    assert "bi_mat" not in reply.text and "/srv" not in reply.text
