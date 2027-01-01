@@ -140,13 +140,19 @@ class Pipeline:
             if meeting_id in self._running:
                 return False
             self._running.add(meeting_id)
-        self.db.update_meeting(meeting_id, status="queued", error=None)
-        if self.settings.sync_jobs:
-            self.run(meeting_id, do_transcribe=do_transcribe, force_transcribe=force_transcribe)
-        else:
-            thread = threading.Thread(
-                target=self.run, args=(meeting_id,),
-                kwargs={"do_transcribe": do_transcribe, "force_transcribe": force_transcribe}, daemon=True,
-            )
-            thread.start()
+        try:
+            self.db.update_meeting(meeting_id, status="queued", error=None)
+            if self.settings.sync_jobs:
+                self.run(meeting_id, do_transcribe=do_transcribe, force_transcribe=force_transcribe)
+            else:
+                thread = threading.Thread(
+                    target=self.run, args=(meeting_id,),
+                    kwargs={"do_transcribe": do_transcribe, "force_transcribe": force_transcribe}, daemon=True,
+                )
+                thread.start()
+        except Exception:
+            # chưa chạy được mà vẫn giữ chỗ thì cuộc họp này không bao giờ xử lý lại được tới khi khởi động lại máy chủ
+            with self._lock:
+                self._running.discard(meeting_id)
+            raise
         return True

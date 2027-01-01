@@ -163,3 +163,20 @@ def test_internal_error_does_not_reveal_details(settings, monkeypatch):
     assert reply.status_code == 500
     assert "Máy chủ gặp lỗi" in reply.json()["detail"]
     assert "bi_mat" not in reply.text and "/srv" not in reply.text
+
+
+def test_failed_start_does_not_block_the_meeting_forever(settings, monkeypatch):
+    """Cơ sở dữ liệu bận đúng lúc bấm xử lý: bấm lại phải chạy được, không báo "đang xử lý" mãi."""
+    with TestClient(create_app(settings), raise_server_exceptions=False) as client:
+        meeting = client.post("/api/meetings", json={"title": "Bấm lại"}).json()
+        client.put(f"/api/meetings/{meeting['id']}/transcript", json={"transcript": VI_TRANSCRIPT})
+        original = Database.update_meeting
+
+        def busy(self, *args, **kwargs):
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(Database, "update_meeting", busy)
+        assert client.post(f"/api/meetings/{meeting['id']}/process", json={}).status_code == 500
+        monkeypatch.setattr(Database, "update_meeting", original)
+        assert client.post(f"/api/meetings/{meeting['id']}/process", json={}).json()["started"] is True
+        assert client.get(f"/api/meetings/{meeting['id']}").json()["status"] == "done"
