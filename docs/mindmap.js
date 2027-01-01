@@ -4,6 +4,7 @@
 (function (global) {
   'use strict';
   const NS = 'http://www.w3.org/2000/svg';
+  const MAX_PIXELS = 16e6;         // iPhone không vẽ được canvas quá 16.777.216 điểm ảnh, ảnh PNG sẽ trống
   const PALETTE = ['#4f46e5', '#0891b2', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#db2777', '#0d9488', '#ca8a04', '#2563eb'];
   const FONT_FAMILY = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
   const FONT = `13px ${FONT_FAMILY}`;
@@ -18,9 +19,24 @@
     measureCanvas.font = font;
     return measureCanvas.measureText(text).width;
   }
+  /* Link hay mã dài rộng hơn cả nút: cắt thành nhiều khúc, nếu không sơ đồ tràn khỏi màn hình điện thoại. */
+  function pieces(word, font, maxWidth, limit) {
+    if (word.length < 12 || textWidth(word, font) <= maxWidth) return [word];
+    const out = [];
+    let part = '';
+    for (const char of word) {
+      if (part && textWidth(part + char, font) > maxWidth) {
+        out.push(part);
+        part = '';
+        if (out.length > limit) return out;      // phần sau bị lược bằng dấu … nên khỏi đo tiếp
+      }
+      part += char;
+    }
+    return out.concat(part);
+  }
   function wrap(text, font, maxWidth, maxLines) {
     const limit = maxLines || MAX_LINES;
-    const words = String(text || '').split(/\s+/).filter(Boolean);
+    const words = String(text || '').split(/\s+/).filter(Boolean).flatMap((word) => pieces(word, font, maxWidth, limit));
     const lines = [];
     let line = '';
     for (const word of words) {
@@ -35,7 +51,8 @@
     if (line) lines.push(line);
     if (lines.length > limit) {
       const kept = lines.slice(0, limit);
-      kept[limit - 1] = kept[limit - 1].replace(/\s*\S*$/, '') + '…';
+      const last = kept[limit - 1];
+      kept[limit - 1] = (/\s/.test(last) ? last.replace(/\s*\S*$/, '') : Array.from(last).slice(0, -2).join('')) + '…';
       return kept;
     }
     return lines.length ? lines : [''];
@@ -82,6 +99,7 @@
 
     // ------------------------------------------------------------ dữ liệu
     setTree(tree) {
+      this._finishEdit(false);
       idSeq = 1;
       this.tree = tree ? clone(tree, 0) : null;
       this.selected = null;
@@ -89,6 +107,7 @@
       this.fit();
     }
     getTree() {
+      this._finishEdit();
       const strip = (n) => ({ title: n.title, children: n.children.map(strip) });
       return this.tree ? strip(this.tree) : null;
     }
@@ -149,12 +168,15 @@
       const half = Math.ceil(root.children.length / 2);
       const fresh = root.children.every((child) => !child.home);
       const count = { 1: 0, '-1': 0 };
+      const used = new Set(root.children.map((child) => child.color));
       root.children.forEach((child, index) => {
         if (fresh) child.home = index < half ? 1 : -1;
         else if (!child.home) child.home = count[1] < count[-1] ? 1 : -1;
         count[child.home] += 1;
         child.side = this.oneSided ? 1 : child.home;
-        child.color = PALETTE[index % PALETTE.length];
+        // nhánh đang có giữ nguyên màu khi thêm, xóa nhánh khác; nhánh mới lấy màu chưa ai dùng
+        if (!child.color) child.color = PALETTE.find((color) => !used.has(color)) || PALETTE[index % PALETTE.length];
+        used.add(child.color);
         sides[child.side].push(child);
       });
       if (root.collapsed) return;
@@ -172,15 +194,14 @@
         };
         kids.forEach(measure);
         const offsets = { 1: root.w / 2 + gap };
-        for (let d = 1; d < 12; d++) {
-          if (levelWidth[d] === undefined) break;
+        for (let d = 1; levelWidth[d] !== undefined; d++) {
           offsets[d + 1] = offsets[d] + levelWidth[d] + gap;
         }
         let total = kids.reduce((sum, k) => sum + k.sh, 0) + V_GAP * (kids.length - 1);
         let top = -total / 2;
         const place = (node, startY, color) => {
           node.side = side;
-          node.color = node.color || color;
+          node.color = color;
           const inner = offsets[node.depth];
           node.x = side === 1 ? inner : -inner - node.w;
           node.y = startY + node.sh / 2 - node.h / 2;
@@ -284,6 +305,7 @@
     // ----------------------------------------------------------- tương tác
     _applyTransform() {
       this.viewport.setAttribute('transform', `translate(${this.tx}, ${this.ty}) scale(${this.scale})`);
+      if (this._editing) this._editing.place();
     }
     _bounds() {
       if (!this.nodes.length) return { x: 0, y: 0, w: 1, h: 1 };
@@ -412,20 +434,25 @@
     }
     edit(node) {
       if (!node) return;
-      const old = this.container.querySelector('.mm-editor');
-      if (old) old.remove();
+      this._finishEdit();
       const editor = document.createElement('textarea');
       editor.className = 'mm-editor';
       editor.value = node.title;
-      const left = this.tx + node.x * this.scale, top = this.ty + node.y * this.scale;
-      editor.style.left = `${left}px`; editor.style.top = `${top}px`;
-      editor.style.width = `${Math.max(180, node.w * this.scale)}px`;
-      editor.style.height = `${Math.max(52, node.h * this.scale + 10)}px`;
+      // ô sửa nằm trên nút của nó, kể cả sau khi xoay máy, phóng to; không thò ra ngoài khung
+      const place = () => {
+        const width = Math.max(180, node.w * this.scale), height = Math.max(52, node.h * this.scale + 10);
+        const inside = (at, size, room) => Math.max(0, Math.min(at, room - size));
+        editor.style.left = `${inside(this.tx + node.x * this.scale, width, this.container.clientWidth)}px`;
+        editor.style.top = `${inside(this.ty + node.y * this.scale, height, this.container.clientHeight)}px`;
+        editor.style.width = `${width}px`; editor.style.height = `${height}px`;
+      };
+      place();
       this.container.appendChild(editor);
       editor.focus(); editor.select();
       let done = false;
       const commit = (save) => {
         if (done) return; done = true;
+        this._editing = null;
         const value = editor.value.trim();
         editor.remove();
         if (save && value && value !== node.title) {
@@ -434,6 +461,7 @@
           this._changed();
         }
       };
+      this._editing = { node, place, commit };
       editor.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commit(true); }
         if (e.key === 'Escape') commit(false);
@@ -441,7 +469,13 @@
       editor.addEventListener('blur', () => commit(true));
       editor.addEventListener('mousedown', (e) => e.stopPropagation());
     }
+    /* Chốt ô đang gõ trước khi làm việc khác. Không trông vào sự kiện blur: bấm một nút không phải lúc nào cũng làm ô mất tiêu
+       điểm, và Safari không báo blur khi ô bị gỡ khỏi trang. */
+    _finishEdit(save) {
+      if (this._editing) this._editing.commit(save !== false);
+    }
     addChild(title) {
+      this._finishEdit();
       const parent = this.selected || this.tree;
       if (!parent) return;
       const child = clone({ title: title || 'Ý mới', children: [] }, parent.depth + 1);
@@ -454,6 +488,7 @@
     }
     deleteSelected() {
       if (!this.selected || this.selected === this.tree) return false;
+      this._finishEdit(!!this._editing && this._editing.node !== this.selected);
       const parent = this._parentOf(this.selected);
       parent.children = parent.children.filter((c) => c !== this.selected);
       this.selected = null;
@@ -464,6 +499,7 @@
 
     // ------------------------------------------------------------- xuất
     exportSVG() {
+      this._finishEdit();
       const b = this._bounds();
       const pad = 24;
       const svg = this.svg.cloneNode(true);
@@ -472,10 +508,11 @@
       svg.setAttribute('height', Math.ceil(b.h + pad * 2));
       svg.setAttribute('viewBox', `${b.x - pad} ${b.y - pad} ${b.w + pad * 2} ${b.h + pad * 2}`);
       svg.querySelector('g').removeAttribute('transform');
-      svg.querySelectorAll('.selected rect').forEach((r) => { r.setAttribute('stroke-width', 1.5); });
+      svg.querySelectorAll('.selected rect').forEach((r) => { r.setAttribute('stroke', this.selected.color); r.setAttribute('stroke-width', 1.5); });
       const bg = el('rect', { x: b.x - pad, y: b.y - pad, width: b.w + pad * 2, height: b.h + pad * 2, fill: '#ffffff' });
       svg.insertBefore(bg, svg.firstChild);
-      return new XMLSerializer().serializeToString(svg);
+      // ký tự điều khiển (chữ dán từ PDF) không được có trong XML: còn một ký tự là cả ảnh không mở được
+      return new XMLSerializer().serializeToString(svg).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '');
     }
     exportPNG(scale) {
       const source = this.exportSVG();
@@ -484,8 +521,8 @@
         const url = URL.createObjectURL(new Blob([source], { type: 'image/svg+xml;charset=utf-8' }));
         img.onload = () => {
           const canvas = document.createElement('canvas');
-          const factor = scale || 2;
-          canvas.width = img.width * factor; canvas.height = img.height * factor;
+          const factor = Math.min(scale || 2, Math.sqrt(MAX_PIXELS / (img.width * img.height)));
+          canvas.width = Math.floor(img.width * factor); canvas.height = Math.floor(img.height * factor);
           const ctx = canvas.getContext('2d');
           ctx.scale(factor, factor);
           ctx.drawImage(img, 0, 0);

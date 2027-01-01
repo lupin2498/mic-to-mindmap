@@ -1585,6 +1585,92 @@ step('doc-lap-nhap-file-loi: máy không hỗ trợ, plugin báo lỗi, lỗi gi
   eq((await nativeCalls(page, 'keepAwake')).pop(), { on: false }, 'thôi giữ màn hình sáng');
 });
 
+step('so-do-chiu-loi: link dài, nhánh rất sâu, xóa nhánh, đang sửa mà bấm nút khác hoặc xoay máy, xuất ảnh', async (ctx) => {
+  const page = ctx.page = await open(WWW + '/', PHONE);
+  await page.evaluate(() => {
+    const box = document.createElement('div');
+    box.id = 'so-do-thu';
+    box.className = document.querySelector('#mindmap').className;
+    box.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:360px;background:#fff;z-index:9999';
+    document.body.appendChild(box);
+    window.__map = new MindMap(box, { onChange: (tree) => { window.__saved = tree; } });
+    // Safari không báo blur khi ô đang gõ bị gỡ khỏi trang; chặn lại để Chromium cư xử giống vậy
+    window.addEventListener('blur', (e) => { if (e.target && e.target.className === 'mm-editor' && window.__safari) e.stopImmediatePropagation(); }, true);
+  });
+  const draw = (tree) => page.evaluate((t) => { window.__map.setTree(t); }, tree);
+  const leaf = (title, children = []) => ({ title, children });
+  const edges = () => page.evaluate(() => Array.from(document.querySelectorAll('#so-do-thu .mm-node')).map((n) => n.getBoundingClientRect()).map((r) => [Math.round(r.left), Math.round(r.right)]));
+
+  // link dán vào là một "từ" dài vài trăm ký tự: phải xuống dòng, không kéo sơ đồ tràn khỏi màn hình
+  await draw(leaf('Họp', [leaf('Tài liệu', [leaf('https://docs.example.com/' + 'thu-muc-'.repeat(24) + 'cuoi')])]));
+  const wide = await edges();
+  assert(wide.every(([left, right]) => left >= 0 && right <= PHONE.width), `mọi nút nằm trong bề ngang màn hình: ${JSON.stringify(wide)}`);
+
+  // bấm "＋ nhánh" liên tục thì mỗi lần sâu thêm một cấp: sơ đồ vẫn phải vẽ được
+  let deep = leaf('cấp 16');
+  for (let i = 15; i > 0; i--) deep = leaf(`cấp ${i}`, [deep]);
+  await draw(leaf('Gốc', [deep]));
+  const places = await page.evaluate(() => [document.querySelector('#so-do-thu svg > g').getAttribute('transform')]
+    .concat(Array.from(document.querySelectorAll('#so-do-thu .mm-node rect')).map((r) => r.getAttribute('x') + ',' + r.getAttribute('y') + ',' + r.getAttribute('transform'))).filter((t) => /NaN|undefined/.test(t)));
+  eq(places, [], 'vị trí các nút là số thật dù sâu 16 cấp');
+
+  // xóa nhánh đầu: các nhánh còn lại giữ nguyên màu, ý con cùng màu với nhánh của nó
+  await draw(leaf('Họp', ['một', 'hai', 'ba'].map((t) => leaf(`nhánh ${t}`, [leaf(`ý ${t}`)]))));
+  const colors = () => page.evaluate(() => Object.fromEntries(window.__map.nodes.filter((n) => n.depth).map((n) => [n.title, n.color])));
+  const before = await colors();
+  await page.evaluate(() => { window.__map.select(window.__map.tree.children[0]); window.__map.deleteSelected(); });
+  const after = await colors();
+  eq(after['ý hai'], after['nhánh hai'], 'ý con cùng màu với nhánh');
+  eq(after, { 'nhánh hai': before['nhánh hai'], 'ý hai': before['ý hai'], 'nhánh ba': before['nhánh ba'], 'ý ba': before['ý ba'] }, 'xóa một nhánh không đổi màu nhánh khác');
+  await page.evaluate(() => { window.__map.select(window.__map.tree); window.__map.addChild('nhánh mới'); });
+  await page.keyboard.press('Escape');
+  const added = await colors();
+  assert(![added['nhánh hai'], added['nhánh ba']].includes(added['nhánh mới']), 'nhánh mới không trùng màu nhánh đang có');
+
+  // đang gõ dở trong một nút mà bấm "＋ nhánh": chữ đang gõ phải được giữ, ô sửa của nhánh mới mở ra
+  await page.evaluate(() => { window.__safari = true; window.__map.select(window.__map.tree.children[0]); window.__map.edit(window.__map.tree.children[0]); });
+  await page.fill('#so-do-thu .mm-editor', 'chữ đang gõ dở');
+  await page.evaluate(() => { window.__map.addChild(); });
+  eq(await page.locator('#so-do-thu .mm-editor').count(), 1, 'chỉ một ô sửa');
+  const titles = () => page.evaluate(() => JSON.stringify(window.__saved));
+  assert((await titles()).includes('chữ đang gõ dở'), `giữ chữ đang gõ: ${await titles()}`);
+
+  // đang gõ mà xoay máy: ô sửa nằm đúng trên nút của nó, chữ còn nguyên
+  await page.fill('#so-do-thu .mm-editor', 'ý thêm lúc xoay máy');
+  const placed = () => page.evaluate(() => {
+    const frame = document.querySelector('#so-do-thu').getBoundingClientRect(), box = document.querySelector('#so-do-thu .mm-editor').getBoundingClientRect();
+    const node = document.querySelector('#so-do-thu .mm-node.selected rect').getBoundingClientRect();
+    return { 'đè lên nút': box.left <= node.right && node.left <= box.right && Math.abs(box.top - node.top) < 8,
+      'nằm trong khung': box.left >= frame.left && box.right <= frame.right + 1 && box.top >= frame.top && box.bottom <= frame.bottom + 1 };
+  });
+  const good = { 'đè lên nút': true, 'nằm trong khung': true };
+  eq(await placed(), good, 'ô sửa trên màn hình dọc');
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.waitForTimeout(200);
+  eq(await placed(), good, 'ô sửa đi theo nút khi xoay máy');
+  await page.evaluate(() => { window.__map.zoom(1.2); });
+  eq(await placed(), good, 'ô sửa đi theo nút khi phóng to');
+  await page.press('#so-do-thu .mm-editor', 'Enter');
+  assert((await titles()).includes('ý thêm lúc xoay máy'), 'chữ gõ trước khi xoay máy được lưu');
+  // đang gõ mà bấm "－ nút": nút bị xóa, không còn ô sửa mồ côi
+  await page.evaluate(() => { window.__map.edit(window.__map.selected); window.__map.deleteSelected(); });
+  eq(await page.locator('#so-do-thu .mm-editor').count(), 0, 'xóa nút đang sửa thì ô sửa đóng theo');
+
+  // xuất ảnh: không lẫn viền đen của nút đang chọn; ký tự điều khiển dán từ PDF không làm hỏng file; ảnh không vượt giới hạn của iPhone
+  const out = await page.evaluate(async () => {
+    window.__map.setTree({ title: 'Họp', children: Array.from({ length: 30 }, (_, i) => ({ title: `nhánh ${i}`, children: Array.from({ length: 12 }, (_, k) => ({ title: `ý ${i}.${k} nói về một việc khá dài\u000b dán từ PDF\u0001`, children: [] })) })) });
+    window.__map.select(window.__map.tree.children[1]);
+    const source = window.__map.exportSVG();
+    const broken = !!new DOMParser().parseFromString(source, 'image/svg+xml').querySelector('parsererror');
+    const blob = broken ? null : await window.__map.exportPNG(4);
+    const image = blob && await createImageBitmap(blob);
+    return { broken, dark: source.includes('stroke="#111827"'), area: image ? image.width * image.height : 0 };
+  });
+  eq(out.broken, false, 'SVG đọc được');
+  eq(out.dark, false, 'nút đang chọn không để lại viền đen trong ảnh');
+  assert(out.area > 1e6 && out.area <= 16777216, `ảnh PNG có ${out.area} điểm ảnh, iPhone chỉ cho tới 16.777.216`);
+});
+
 step('doc-lap-nhap-file-som: vừa mở app đã chọn file, plugin chưa kịp trả lời: chờ rồi chuyển thành văn bản, không báo nhầm máy chưa hỗ trợ', async (ctx) => {
   const page = ctx.page = await open(null, PHONE, { speech: 'native' });
   await page.addInitScript(() => { window.__native.fileSupportDelay = 1500; });
