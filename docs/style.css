@@ -264,4 +264,20 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #c7d2fe; border-c
   .server-box { flex: none; max-width: none; width: 100%; }
   /* nút có chữ dài ("Lưu chỉnh sửa (ứng dụng sẽ học theo)") xuống dòng thay vì đẩy thẻ tràn ra ngoài màn hình */
   .btn { white-space: normal; max-width: 100%; }
+  /* ba cột chen nhau thì "Phụ trách" và "Hạn" chỉ còn chỗ cho một, hai chữ cái: đưa hai ô đó xuống dòng dưới */
+  .actions-table, .actions-table tbody { display: block; }
+  .actions-table thead { display: none; }
+  .actions-table tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .actions-table td, .actions-table td:nth-child(1) { width: auto; padding: 0; border: none; }
+  .actions-table td:nth-child(1) { grid-column: 1 / 3; }
+  .actions-table td:nth-child(2) { grid-area: 2 / 1; }
+  .actions-table td:nth-child(3) { grid-area: 2 / 2 / 3 / 4; }
+  .actions-table td:nth-child(4) { grid-area: 1 / 3; }
+  .actions-table td:nth-child(2)::before, .actions-table td:nth-child(3)::before { content: 'Phụ trách'; display: block; font-size: 12px; color: var(--muted); }
+  .actions-table td:nth-child(3)::before { content: 'Hạn'; }
+}
+/* iPhone tự phóng to cả trang khi bấm vào ô nhập có chữ dưới 16px và không thu lại sau khi gõ xong: màn hình lệch, phải
+   kéo ngang mới thấy hết */
+@media (max-width: 760px), (pointer: coarse) {
+  input, select, textarea { font-size: 16px !important; }
 }

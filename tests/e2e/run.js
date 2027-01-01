@@ -1108,6 +1108,32 @@ step('dien-thoai: bố cục 390px không tràn ngang, mind map đọc được'
   // điện thoại cầm dọc: cả ba cấp vừa bề ngang (không phải kéo sang hai bên), đọc từ nút gốc ở trên cùng xuống
   assert(mm.nodes >= 8 && mm.widthFits && mm.rootOnTop, `sơ đồ vừa bề ngang màn hình, nút gốc ở trên cùng (${JSON.stringify(mm)})`);
   assert(await page.isHidden('#result-status'), 'không hiện thanh trạng thái rỗng');
+  // iPhone phóng to cả trang khi bấm vào ô có chữ dưới 16px rồi không thu lại
+  await page.evaluate(() => document.querySelector('#mindmap .mm-node:not(.root)').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+  await page.waitForSelector('#mindmap .mm-editor');
+  const tiny = await page.evaluate(() => Array.from(document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=file]), select, textarea'))
+    .filter((n) => parseFloat(getComputedStyle(n).fontSize) < 16).map((n) => `${n.id || n.className}: ${getComputedStyle(n).fontSize}`));
+  eq(tiny, [], 'ô nhập nào cũng từ 16px trở lên trên điện thoại');
+  await page.keyboard.press('Escape');
+  for (const size of [PHONE, { width: 320, height: 640 }]) {
+    await page.setViewportSize(size);
+    assert(await noOverflow(page), `màn hình ${size.width}px không tràn ngang`);
+    const narrow = await page.evaluate(() => Array.from(document.querySelectorAll('.a-task, .a-owner, .a-due')).map((n) => `${n.className} ${n.clientWidth}px`).filter((t) => parseInt(t.split(' ')[1], 10) < 90));
+    eq(narrow, [], `đọc được người phụ trách và hạn trên màn hình ${size.width}px`);
+  }
+  // bàn phím ảo mở, màn hình còn 340px: ô đang gõ không bị đầu trang che
+  await page.setViewportSize({ width: 360, height: 340 });
+  for (const box of ['#edit-summary', '.a-owner', '#rating-comment', '#edit-transcript']) {
+    const hidden = await page.evaluate((sel) => {
+      const node = document.querySelector(sel);
+      node.blur(); window.scrollTo(0, 0); node.focus();
+      const r = node.getBoundingClientRect(), y = Math.max(r.top, 0) + 12;
+      const top = document.elementFromPoint(r.left + r.width / 2, y);
+      return top === node ? '' : `${sel} bị ${top ? top.id || top.className || top.tagName : 'mép màn hình'} che ở ${Math.round(y)}px`;
+    }, box);
+    eq(hidden, '', 'ô đang gõ còn nhìn thấy khi bàn phím ảo mở');
+  }
+  await page.setViewportSize(PHONE);
   const small = await page.evaluate(() => Array.from(document.querySelectorAll('.tab, #btn-new-meeting, #btn-reanalyze, #btn-save-analysis, #btn-delete'))
     .filter((n) => n.offsetParent !== null).map((n) => ({ id: n.id || n.dataset.tab, h: Math.round(n.getBoundingClientRect().height) })).filter((x) => x.h < 32));
   eq(small, [], 'nút chính đủ cao để chạm');
