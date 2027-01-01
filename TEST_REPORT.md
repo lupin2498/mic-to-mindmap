@@ -1,10 +1,135 @@
 # Báo cáo kiểm thử và sửa lỗi: Mic to Mindmap
 
+# Đợt 01/01/2027: sơ đồ theo mạch người nói, luồng trên điện thoại, máy chủ
+
+Nhánh `ccr-917aaad6-9ufq0r`, mốc ban đầu là commit `0982249`, mã cuối cùng đã kiểm là `4e8bb3f`. Chế độ toàn diện. Phạm
+vi: phần mới của commit `9fa72b2` (sơ đồ vẽ theo mạch người nói, quãng dừng, bố cục), các luồng chính trên điện thoại,
+rồi máy chủ và những việc còn treo. Thời lượng thật: 83 phút (18:13 đến 19:35 UTC).
+
+## 1. Môi trường và phương pháp
+
+| Hạng mục | Giá trị |
+|---|---|
+| Đã chạy | Linux, Python 3, Node 22; Playwright với Chromium ở cỡ 320, 390, 430, 844x390 và máy tính; WebKitGTK (cùng nhân với Safari) giả làm iPhone với mô hình nhận dạng thật; JUnit cho phần Java thuần của Android |
+| Chỉ đọc mã | `SpeechPlugin.swift`, `SpeechPlugin.java`, `FileRecognizer.java`, `AudioDecoder.java` |
+| Không có | Điện thoại thật, máy ảo Android, Xcode, Whisper, Ollama, Firefox |
+
+- Tự viết 4 cuộc họp kiểu nhận dạng giọng nói (không dấu câu, tên viết thường, số đọc bằng chữ, nhiều người, giao việc
+  đích danh; 21 việc và 7 quyết định có đáp án) và chạy thêm 6 bài nói tiếng Việt thật để đo nhận nhầm.
+- So hai bộ máy Python và JavaScript trên 34 ca lạ (rỗng, 1-3 câu, chỉ emoji, không dấu, CRLF, NFD, BOM, một mạch không
+  dấu câu, pha hai thứ tiếng, Markdown, HTML, nửa emoji, 38.000-50.000 từ): khớp từng ký tự.
+- Cho âm thanh vào bộ cắt đoạn theo các khúc 128, 1365, 4096 mẫu, ngẫu nhiên, dồn cục và một lần, ở 16, 44,1 và 48 kHz.
+- Mỗi lỗi có bước tái hiện trước. Cuối đợt chạy lại các bài test mới trên mã cũ `0982249` (bản chép riêng): 14 bài pytest,
+  3 bài Node và cả 9 bước E2E canh lỗi đều đỏ. Chạy thêm một lượt không dừng ở khẳng định hỏng đầu tiên thì khẳng định
+  của cả 24 lỗi đều đỏ.
+- Bảy bài mới xanh cả trên mã cũ vì chúng canh nghi vấn, hoặc canh để bản sửa không đi quá đà: 4 bài pytest (kể lại việc
+  đã xong không phải là giao việc; hạn "chiều thứ năm tuần sau"), 2 bài Node (chia khúc âm thanh; tiếp tục ngay khi dịch
+  vụ nhận dạng im lặng) và bước E2E `pwa-chuyen-sang-may-huy` (micro không bật ngầm; gỡ phần tắt micro thì bước này đỏ).
+
+## 2. Kết quả
+
+| Bộ test | Trước | Sau |
+|---|---|---|
+| pytest | 141 đạt | 159 đạt |
+| E2E Playwright (Chromium) | 49 bước đạt | 58 bước đạt |
+| Node: bộ nhận dạng trong trang (`tests/js/asr_test.js`) | 22 đạt | 23 đạt |
+| Node: ghi trực tiếp (`tests/js/speech_test.js`) | 5 đạt | 9 đạt |
+| JUnit Android chạy tại chỗ | 45 đạt | 45 đạt |
+
+Đo bộ máy trước và sau khi sửa:
+
+| Phép đo | Trước | Sau |
+|---|---|---|
+| 4 cuộc họp nói miệng, 21 việc: đúng việc / đúng người / đúng hạn | 3 / 1 / 1 | 21 / 21 / 21 |
+| 4 cuộc họp đó, 7 quyết định | 4 | 7 |
+| 4 cuộc họp đó, số việc có mặt trong sơ đồ | không đo | 20 / 21 |
+| 6 bài nói, bài giảng thật: số "quyết định" + "việc" nhận ra (gần như tất cả là nhận nhầm) | 12 + 45 | 2 + 4 |
+| Cùng một cuộc họp rút từ 22 xuống 18 câu (qua ngưỡng 20 câu) | | đủ 6/6 việc ở cả hai phía ngưỡng |
+
+Bốn cuộc họp là bản ghi tự viết và cũng là thứ dùng để sửa luật, nên 21/21 là kết quả trên bộ đã biết, không phải độ
+chính xác trên cuộc họp lạ.
+
+Tốc độ bộ máy JavaScript trên máy này: 40.000 từ 0,43 giây, 50.000 từ 0,50 giây, một mạch 47.900 từ không dấu câu 1,95
+giây. Nếu điện thoại chậm hơn 6 lần thì 40.000 từ mất khoảng 2,6 giây (tính ra, chưa đo trên máy thật).
+
+## 3. Lỗi đã sửa
+
+| # | Mức độ | Điều người dùng thấy | Nguyên nhân | Nơi sửa | Commit | Test hồi quy |
+|---|---|---|---|---|---|---|
+| 1 | Nghiêm trọng | Đang ghi thì app bị tắt hẳn (hết bộ nhớ, hết pin, vuốt tắt nhầm): mất trắng mọi câu đã nhận dạng | Văn bản chỉ nằm trong bộ nhớ của trang tới khi bấm Dừng | `app.js` | `a3c25f6` | E2E `doc-lap-ghi-do-dang` |
+| 2 | Cao | Bài giảng, bài nói ra hàng chục "việc cần làm" và "quyết định" không có thật | Danh sách không dùng bộ lọc chắc chắn của sơ đồ | `heuristic.py`, `engine.js` | `8ad1d4e` | `tests/test_spoken_meeting.py` |
+| 3 | Cao | Họp nói miệng: "bình ơi em phụ trách..." không ra người phụ trách, hạn đọc bằng chữ bị bỏ, đầu việc còn đuôi "nhé hạn là", hai việc nói liền bị gộp | Luật chỉ biết câu viết có dấu câu và tên viết hoa | `heuristic.py`, `textutil.py`, `engine.js`, `engine-data.js` | `8ad1d4e` | `tests/test_spoken_meeting.py`, `tests/test_engine_parity.py` |
+| 4 | Cao | Vừa mở app đã chọn file ghi âm thì bị báo "máy chưa hỗ trợ" | Chưa đợi plugin trả lời máy có đọc được file không | `app.js` | `c2e5893` | E2E `doc-lap-nhap-file-som` |
+| 5 | Cao | Đang sửa bản ghi, bấm "Lưu tóm tắt" thì phần bản ghi vừa gõ biến mất | Lưu một phần rồi vẽ lại cả trang từ dữ liệu cũ | `app.js` | `c2e5893` | E2E `doc-lap-sua-chua-luu` |
+| 6 | Cao | Bấm tạm dừng rồi tiếp tục ngay: mất câu vừa nói (Chrome Android) | Mở bộ nhận dạng mới khi bộ cũ chưa trả câu cuối | `speech.js` | `e15dc98` | `tests/js/speech_test.js` |
+| 7 | Cao | Sơ đồ: đang gõ tên nhánh mà bấm "+ nhánh" hoặc xoay máy thì mất chữ, ô sửa nằm lệch chỗ hoặc ở lại sau khi xóa nhánh | Vẽ lại sơ đồ mà không chốt ô đang sửa; Safari không báo khi ô bị gỡ | `mindmap.js` | `c53d264` | E2E `so-do-chiu-loi` |
+| 8 | Cao | iPhone: để app nằm nền một lúc rồi quay lại thì không lưu, không mở được cuộc họp nào tới khi tải lại trang | iOS cắt kết nối kho dữ liệu, app giữ mãi kết nối đã chết | `local.js` | `7fd4622` | E2E `doc-lap-mat-ket-noi-kho` |
+| 9 | Trung bình | Việc bị cắt cụt giữa câu; điều chốt ở cuối buổi không có trong danh sách | Cắt ở chữ "tạm", và chỉ lấy 6 quyết định đầu tiên | `heuristic.py`, `engine.js` | `8ad1d4e` | `tests/test_spoken_meeting.py` |
+| 10 | Trung bình | Bấm Xóa hoặc Lưu rồi mở ngay cuộc họp khác: cuộc họp mới bị đóng, hoặc bị kéo về cuộc họp cũ | Xong việc thì áp kết quả vào màn hình hiện tại mà không kiểm còn đúng cuộc họp | `app.js` | `c2e5893` | E2E `doc-lap-sua-chua-luu` |
+| 11 | Trung bình | Quãng nghỉ sai, có câu dài hàng trăm từ không được ngắt | Mốc thời gian thiếu bị tính như số | `sentences.js`, `speech.js` | `e15dc98` | `tests/js/speech_test.js` |
+| 12 | Trung bình | Nhánh chứa đường link dài rộng hơn màn hình điện thoại hai lần rưỡi | Chữ không có dấu cách thì không được ngắt | `mindmap.js` | `c53d264` | E2E `so-do-chiu-loi` |
+| 13 | Trung bình | Sơ đồ quá 12 cấp: nhánh sâu biến mất | Hết bảng độ rộng theo cấp nên tọa độ thành NaN | `mindmap.js` | `c53d264` | E2E `so-do-chiu-loi` |
+| 14 | Trung bình | Ảnh SVG xuất ra không mở được; ảnh PNG của sơ đồ lớn trống trơn trên iPhone | Ký tự điều khiển trong SVG; khung vẽ vượt giới hạn 16,7 triệu điểm ảnh của iPhone | `mindmap.js` | `c53d264` | E2E `so-do-chiu-loi` |
+| 15 | Trung bình | Bảng việc trên điện thoại chỉ đọc được một chữ cái của người phụ trách và hạn | Bảng bốn cột ép vào 390px, mỗi cột còn 26px | `style.css` | `1fe638e` | E2E `dien-thoai` |
+| 16 | Trung bình | iPhone tự phóng to trang mỗi lần bấm vào ô nhập | Cỡ chữ ô nhập dưới 16px | `style.css` | `1fe638e` | E2E `dien-thoai` (kiểm cỡ chữ) |
+| 17 | Trung bình | Từ chối quyền micro thì nhận câu tiếng Anh khó hiểu | Hiện nguyên lời của trình duyệt | `app.js` | `0bdb4df` | E2E `ghi-am-micro-kho` |
+| 18 | Trung bình | Bấm ghi không có gì xảy ra mà micro vẫn bật | Bộ đo mức âm hoặc bộ ghi lỗi, không ai dọn | `app.js` | `0bdb4df` | E2E `ghi-am-micro-kho` |
+| 19 | Trung bình | Máy hết chỗ trống thì chỉ hiện một ô đỏ trống, không có chữ nào | Trình duyệt báo lỗi mà không kèm lời, app hiện nguyên chuỗi rỗng đó | `local.js` | `fad32d2` | E2E `doc-lap-day-bo-nho` |
+| 20 | Trung bình | Máy chủ: lỗi bên trong lộ tên cột và đường dẫn ra màn hình | Trả nguyên `str(exc)` | `main.py` | `5c6ee11` | `tests/test_upload_security.py` |
+| 21 | Trung bình | Máy chủ: cơ sở dữ liệu bận đúng lúc bấm xử lý thì mọi lần bấm sau bị bỏ qua tới khi khởi động lại | Giữ chỗ trước, lỗi thì không trả chỗ | `pipeline.py` | `4e8bb3f` | `tests/test_upload_security.py` |
+| 22 | Thấp | Dữ liệu không hợp lệ thì hiện cả đoạn JSON | Chưa đổi lỗi 422 ra lời | `app.js` | `c2e5893` | E2E `loi-du-lieu` |
+| 23 | Thấp | Xóa một nhánh làm các nhánh khác đổi màu; ý con khác màu nhánh mẹ | Màu lấy theo thứ tự vẽ | `mindmap.js` | `c53d264` | E2E `so-do-chiu-loi` |
+| 24 | Thấp | Máy chủ: hai lượt tải âm thanh cùng lúc để lại file không ai dùng | Đọc file cũ và ghi file mới không nằm trong một khóa | `main.py` | `5c6ee11` | `tests/test_upload_security.py` |
+
+Hành vi mới đi kèm lỗi 1: khi đang ghi, văn bản đã nhận dạng được cất tạm trong máy theo từng câu và tự hiện lại ở lần
+mở sau nếu app bị tắt ngang. Chỉ cất chữ, không cất âm thanh. Bản cất tạm bị xóa khi văn bản đã nằm trong một cuộc họp
+hoặc khi bỏ bản ghi.
+
+## 4. Đã kiểm, không phải lỗi
+
+- Thừa chữ "ừ" ở chỗ nghỉ: âm thanh không mất và không lặp mẫu khi máy bận. Cùng một đoạn tiếng, chia khúc kiểu nào cũng
+  cho đoạn cắt giống hệt từng mẫu (bài Node mới giữ điều này). Chạy lại ghi trực tiếp bằng WebKitGTK không gặp lại.
+- Bản PWA cũ (`0982249`) cập nhật lên bản mới: cuộc họp cũ mở được, bộ nhận dạng đã tải không phải tải lại, mất mạng vẫn
+  mở được. Phải mở app hai lần mới thấy bản mới.
+- `child.home` không lọt vào dữ liệu lưu. Bản ghi có dòng trống, CRLF lưu rồi mở lại còn đúng từng dòng.
+- Bàn phím ảo mở ra không vẽ lại sơ đồ. Học từ bản sửa 60.000 từ bằng bộ máy JavaScript mất dưới 25 ms.
+- Nhập file với bộ nhận dạng thật: file câm, chỉ có tiếng ồn, dài 50 ms, chỉ có phần đầu, rỗng, hỏng, m4a cụt một nửa, file
+  văn bản đổi đuôi đều được báo bằng tiếng Việt, không treo; mp3 cụt một nửa vẫn ra chữ của phần còn đọc được.
+- Bộ nhận dạng (khoảng 73 MB, chỉ tải lần đầu) bị đứt mạng giữa lúc tải: tự thử lại đúng khúc bị đứt; đứt hẳn thì báo sau
+  khoảng 10 giây, có mạng lại chọn lại file thì chỉ tải tiếp phần còn thiếu.
+- Bấm "Cuộc họp mới" lúc hộp xin quyền micro còn mở: micro không bật ngầm. Trên iPhone, cho phép xong thì app vào trạng thái
+  đang ghi như bình thường và bấm Dừng là tắt micro.
+- Ngưỡng 20 câu không làm rơi việc nào (đủ 6/6 ở cả hai phía), nhưng số quyết định có nhảy, xem mục 5. Micro bị rút giữa lúc
+  ghi thì phần đã ghi còn nguyên; thẻ thứ hai không lấy nhầm bản đang ghi của thẻ thứ nhất.
+
+## 5. Lỗi còn lại và hạn chế đã biết
+
+- App bị tắt ngang khi bản ghi chỉ có âm thanh (máy không nhận dạng trực tiếp được) thì vẫn mất bản ghi đó.
+- Hạn nói kiểu "trước ngày mùng năm tháng một" mất chữ "trước"; "hai giờ chiều mai" chỉ còn "chiều mai". Vài câu kiểu "nếu
+  mà giảm như vậy thì phải..." vẫn bị nhận là việc.
+- Cuộc họp dưới 20 câu vẫn liệt kê cả quyết định cũ được kể lại, nên cùng nội dung mà 19 câu ra 6 quyết định, 20 câu ra 2.
+- Một đoạn văn lặp y hệt hơn 100 lần (28.000 từ) mất khoảng 10 giây; có từ trước, chưa sửa.
+- Máy chủ: lưu bản sửa của bản ghi 30.000 từ mất 2,7 giây, 60.000 từ 11,6 giây; chưa giới hạn dung lượng file tải lên.
+- Màn rộng 320px: sơ đồ 8 nhánh có 4 nhánh nằm ngoài khung, phải kéo ngang; đầu trang dính cao khoảng 175px.
+
+## 6. Chưa kiểm được ở môi trường này
+
+- iPhone và điện thoại Android thật: cuộc gọi chen ngang, khóa màn hình lâu, app bị hệ thống tắt, kho dữ liệu bị cắt khi
+  nằm nền, hết chỗ trống, tự phóng to trang, hộp xin quyền micro. Các lỗi 1, 8, 16, 19 được tái hiện bằng mô phỏng trong Chromium.
+- Plugin Swift và phần Android dùng API thật của máy: chỉ đọc mã, không sửa. CI chưa chạy cho các commit này vì chưa đẩy lên.
+- Whisper, Ollama thật; Firefox.
+
+## 7. Cần người dùng quyết
+
+Khóa ký APK cố định; mã truy cập và giới hạn nguồn gọi cho máy chủ; cỡ chữ sơ đồ trên điện thoại; có hỏi lại trước khi bỏ
+bản ghi chưa xử lý hoặc phần sửa chưa lưu không; giới hạn dung lượng file tải lên máy chủ. Các lựa chọn nằm trong
+`.test-fix-bug/SO-TAY.md`, mục "Việc còn treo".
+
 # Đợt 14/11/2026: phần không cần AI và nhập bản ghi âm có sẵn
 
 Nhánh `ccr-917aaad6-9ufq0r`, mốc ban đầu là commit `b965832`. Phạm vi: những gì thêm sau đợt 13/11 (bộ máy tóm tắt
 không cần AI hai bản Python/JavaScript, nhận dạng giọng nói của thiết bị, nhập bản ghi âm có sẵn, chế độ độc lập, plugin
-Android/iOS). Thời lượng khoảng một giờ.
+Android/iOS). Thời lượng thật 36 phút (bản trước của báo cáo ghi nhầm "khoảng một giờ").
 
 ## 1. Môi trường và phương pháp
 

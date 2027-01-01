@@ -1,9 +1,10 @@
 # Sổ tay kiểm thử: mic-to-mindmap
 <!-- Agent test-fix-bug tự cập nhật sau mỗi lần chạy. -->
 ## Lệnh và môi trường
-- test backend: `python3 -m pytest -q` (127 test, khoảng 40 giây, không cần Ollama/Whisper thật; `tests/test_engine_parity.py` cần `node` để so bản JavaScript của bộ máy với bản Python, không có thì tự bỏ qua)
-- E2E giao diện: `E2E_OUT=<thư mục tạm> node tests/e2e/run.js` (47 bước, khoảng 2 phút rưỡi, tự bật máy chủ trên dữ liệu tạm; `--grep <chuỗi>` lọc theo chuỗi con của tên bước, không phải biểu thức chính quy; Chromium và Playwright cài sẵn, không chạy `playwright install`)
-- test Android trên JVM: `./gradlew testDebugUnitTest` trong `mobile/android` trên CI (42 test). Tại chỗ không có Android SDK nhưng chạy được bằng javac + JUnit: các file thuần Java (SpeechLoop, FileSession, FilePump, PcmConverter) cùng test của chúng; biên dịch thử cả plugin với `android-all.jar` (Robolectric) và `classes.jar` của Capacitor (tải từ Maven Central).
+- test backend: `python3 -m pytest -q` (159 test, khoảng 40 giây, không cần Ollama/Whisper thật; `tests/test_engine_parity.py` cần `node` để so bản JavaScript của bộ máy với bản Python, không có thì tự bỏ qua)
+- E2E giao diện: `E2E_OUT=<thư mục tạm> node tests/e2e/run.js` (58 bước, khoảng 5 phút; chia bốn phần chạy cùng lúc bằng `--shard 1/4` đến `4/4`, mỗi phần một `E2E_OUT`, còn khoảng một phút rưỡi; tự bật máy chủ trên dữ liệu tạm; `--grep <chuỗi>` lọc theo chuỗi con của tên bước, không phải biểu thức chính quy; Chromium và Playwright cài sẵn, không chạy `playwright install`)
+- test Android trên JVM: `./gradlew testDebugUnitTest` trong `mobile/android` trên CI (45 test). Tại chỗ không có Android SDK nhưng chạy được bằng javac + JUnit: các file thuần Java (SpeechLoop, FileSession, FilePump, PcmConverter) cùng test của chúng; biên dịch thử cả plugin với `android-all.jar` (Robolectric) và `classes.jar` của Capacitor (tải từ Maven Central). Khi biên dịch tại chỗ bỏ `MainActivity`, `SpeechPlugin`, `FileRecognizer`, `AudioDecoder`: `android-all.jar` cũ hơn API chúng dùng.
+- test Node: `node --test tests/js/asr_test.js tests/js/speech_test.js` (23 + 9 bài: bộ nhận dạng trong trang, ghi trực tiếp).
 - máy chủ thử tay: `M2M_DISABLE_WHISPER=1 M2M_DATA_DIR=<tạm> python3 -m uvicorn app.main:app --port 8765`
 - thăm dò nhanh không cần máy chủ: `TestClient(create_app(Settings(data_dir=..., sync_jobs=True, disable_ollama=True, disable_whisper=True)), raise_server_exceptions=False)`
 - CI: "Tests (pytest + Playwright)" chạy khi push đụng `app/`, `tests/`, vài file cấu hình `mobile/`; "Mobile build" chạy khi đụng `mobile/`, `app/static/`. Cả hai xong trong khoảng 2-3 phút. Xem bằng công cụ GitHub MCP (`actions_list` với `list_workflow_runs` rồi `list_workflow_jobs`), không có `gh`.
@@ -33,29 +34,38 @@
 
 - [2026-12-23] `docs/` là bản PWA do GitHub Pages phục vụ, dựng từ `app/static` bằng `cd mobile && npm run build:pwa`: sửa `app/static` mà không dựng lại và commit `docs/` thì `tests/test_pwa.py::test_docs_folder_matches_a_fresh_build` đỏ. Ứng dụng Capacitor (`mobile/www`) cố ý không có `sw.js`.
 - [2026-12-23] Proxy của phiên chặn API GitHub Pages (`repos/.../pages` trả 403): không bật Pages được từ đây, chủ repo phải bật trong Settings.
+- [2027-01-01] `open(null, ...)` trong `tests/e2e/run.js` ra trang trắng → dùng `WWW` (bản độc lập) hoặc `API + '/'` (máy chủ). `--grep` chỉ nhận một chuỗi con: `a|b` hay tên không có thì thoát mã 2.
+- [2027-01-01] Các bài trong `asr_test.js` dùng chung một chuỗi số ngẫu nhiên → bài mới thêm ở cuối file, chèn giữa làm đổi dữ liệu của bài sau. `scene()` đếm theo 16 kHz, tần số khác phải nhân `rate / RATE`.
+- [2027-01-01] Hạn mức giả của Chromium (`Storage.overrideQuotaForOrigin`) chỉ chặn lúc tạo kho, sửa cuộc họp đã có vẫn ghi được dù hạn mức 1 byte → muốn thử lưu lúc đầy ở kho đã có thì giả lỗi `QuotaExceededError`.
+- [2027-01-01] Từ 20 câu (`TALK_SENTENCES`) bộ máy lọc việc và quyết định chặt hơn → sửa luật thì thử cả 19 và 20 câu, cả cuộc họp lẫn bài giảng (`tests/spoken.py`).
 
 ## Bản đồ phủ
 - Lõi văn bản, heuristic, mind map, đọc JSON của LLM: unit + fuzz hạt giống cố định; còn thiếu ngôn ngữ ngoài Việt/Anh.
-- API và pipeline: test tích hợp với SQLite thật, Ollama giả qua HTTP, Whisper giả; tương tranh bằng luồng thật và uvicorn thật; JSON thô hỏng (`tests/test_bad_input.py`). Còn thiếu: hai lượt tải lên đồng thời cho cùng cuộc họp; `Pipeline.start` gặp lỗi CSDL.
+- API và pipeline: test tích hợp với SQLite thật, Ollama giả qua HTTP, Whisper giả; tương tranh bằng luồng thật và uvicorn thật; JSON thô hỏng (`tests/test_bad_input.py`). Hai lượt tải cùng lúc và CSDL bận đúng lúc bấm xử lý: `tests/test_upload_security.py`.
 - Tải file: tên lạ, rỗng, lớn, kiểu giả, dọn file cũ; còn thiếu giới hạn dung lượng (sản phẩm chưa có).
-- Bộ máy không cần AI: mẫu giống thật trong `tests/samples.py` (họp, bài giảng, ghi chú ngắn, văn bản nhận dạng giọng nói, giao việc đích danh, nói một mạch không dấu câu), khẳng định hành vi ở `tests/test_engine.py`, so Python với JavaScript trên hơn 5.000 ca (đợt 14/11 thử thêm 10 hạt giống, khớp hết); còn thiếu bản ghi thật dài hàng giờ, ngôn ngữ ngoài Việt/Anh, người phụ trách gọi bằng "X ơi".
-- Giao diện: 47 bước E2E (máy tính, 390px, `mobile/www` khác origin, chế độ độc lập, nhận dạng giọng nói giả qua Web Speech API và plugin, nhập file ghi âm qua Web Speech API nhận MediaStreamTrack và qua plugin giả, dịch vụ tự tắt giữa lúc nghe file, rời trang/mở cuộc họp khác/bấm cuộc họp mới khi đang chuyển file, đổi chiều cao khung nhìn khi đang phóng to và sửa nút sơ đồ, xóa cuộc họp đúng lúc chế độ độc lập đang ghi nó); chưa đụng `#mm-zoom-out`; chưa chạy Firefox, WebKit; chưa có bàn phím ảo thật.
+- Bộ máy không cần AI: mẫu giống thật trong `tests/samples.py` (họp, bài giảng, ghi chú ngắn, văn bản nhận dạng giọng nói, giao việc đích danh, nói một mạch không dấu câu), bốn cuộc họp nói miệng có đáp án người/việc/hạn trong `tests/spoken.py` (`tests/test_spoken_meeting.py`), khẳng định hành vi ở `tests/test_engine.py`, so Python với JavaScript trên hơn 5.000 ca (đợt 14/11 thử thêm 10 hạt giống, khớp hết); còn thiếu bản ghi thật dài hàng giờ, ngôn ngữ ngoài Việt/Anh, người phụ trách gọi bằng "X ơi".
+- Giao diện: 58 bước E2E (máy tính, 390px, `mobile/www` khác origin, chế độ độc lập, nhận dạng giọng nói giả qua Web Speech API và plugin, nhập file ghi âm qua Web Speech API nhận MediaStreamTrack và qua plugin giả, dịch vụ tự tắt giữa lúc nghe file, rời trang/mở cuộc họp khác/bấm cuộc họp mới khi đang chuyển file, đổi chiều cao khung nhìn khi đang phóng to và sửa nút sơ đồ, xóa cuộc họp đúng lúc chế độ độc lập đang ghi nó); chưa đụng `#mm-zoom-out`; chưa chạy Firefox, WebKit; chưa có bàn phím ảo thật.
 - Di động: kiểm tĩnh cấu hình, test JVM (vòng lặp nghe liên tục, điều phối nhận dạng từ file kể cả nhịp báo tiến trình, bơm âm thanh, đổi tần số) và dựng gói trên CI; phần dùng API Android/iOS thật (MediaCodec, SpeechRecognizer với EXTRA_AUDIO_SOURCE, SFSpeechRecognizer, AVAudioFile) chỉ mới được biên dịch; chưa chạy app trên máy ảo hay thiết bị.
-- Bộ nhận dạng trong trang (`app/static/asr/`): 18 test Node, 7 bước E2E `iphone-*`/`pwa-chuyen-sang-may` với mô hình đồ chơi, 1 bước với mô hình thật và giọng người thật, workflow iOS Safari trên iPhone giả lập; kiểm tay thêm bằng WebKitGTK giả iPhone: còn thiếu iPhone thật, tiếng họp thật nhiều người nói, micro xa.
+- Bộ nhận dạng trong trang (`app/static/asr/`): 23 test Node (thêm 9 test ghi trực tiếp), 7 bước E2E `iphone-*`/`pwa-chuyen-sang-may` với mô hình đồ chơi, 1 bước với mô hình thật và giọng người thật, workflow iOS Safari trên iPhone giả lập; kiểm tay thêm bằng WebKitGTK giả iPhone: còn thiếu iPhone thật, tiếng họp thật nhiều người nói, micro xa.
 - Whisper thật, Ollama thật: chưa kiểm.
 
 ## Việc còn treo
 - [ ] Quyết định của người dùng: mã truy cập và giới hạn origin cho API (hiện CORS `*`, không xác thực, chủ ý cho LAN).
 - [ ] Giới hạn dung lượng file tải lên.
+- [ ] Người dùng quyết: khóa ký APK cố định (secrets `ANDROID_KEYSTORE_*`, xem `mobile/README.md`).
 - [ ] Chỉ cho job đăng `mobile-latest` chạy ở nhánh mặc định.
-- [ ] Trả thông báo chung cho lỗi 500 thay vì `str(exc)`.
-- [ ] Hiển thị lỗi 422 thành câu dễ hiểu ở giao diện (hiện in JSON nếu phát sinh ngoài sáu ô đã có maxlength).
 - [ ] Lưu bản sửa transcript rất dài chậm: 30.000 từ mất 2,7 giây, 60.000 từ mất 11,6 giây (so khớp difflib trong `Glossary.learn_from_edit`).
 - [ ] Chạy E2E trên Firefox/WebKit; thử app trên Android và iOS thật (quyền micro, ghi âm khi tắt màn hình, xuất file trong WebView).
 - [ ] Thử nhận dạng giọng nói trên máy thật: plugin `M2MSpeech` (Android nhiều hãng, iOS), tiếng "tít" của bộ nhận dạng, mất mạng giữa chừng, ra nền rồi quay lại, ghi liên tục trên 30 phút.
 - [ ] Chữ của sơ đồ trên màn 390px chỉ cao 8,3px (cỡ 13 nhân tỉ lệ 0,64): cần người dùng chọn giữa chữ to hơn (nút nhiều dòng hơn) và kéo ngang.
-- [ ] Bộ máy: nhận "X ơi em phụ trách" là việc của X; bỏ đuôi "nhé hạn là" khỏi đầu việc; tách hai việc nói liền trong một câu (mẫu `vi_speech_run_on`, việc của Hà).
 - [ ] Thử nhập file ghi âm trên máy thật (cả khi app ở nền hoặc tắt màn hình giữa chừng): dịch vụ nào của Android nhận `EXTRA_AUDIO_SOURCE` (bộ nhận dạng trên máy, ứng dụng Google, máy không có Google), file m4a/mp3/amr/ogg dài 1 giờ, iPhone có và không có nhận dạng tiếng Việt trên máy.
+- [ ] Người dùng quyết: hỏi lại trước khi bỏ bản ghi chưa xử lý (bấm "Cuộc họp mới", ghi mới) và khi mở cuộc họp khác lúc còn phần sửa chưa lưu. Hiện bỏ luôn không hỏi.
+- [ ] Người dùng quyết: cuộc họp dưới 20 câu còn liệt kê quyết định cũ được kể lại (19 câu ra 6 quyết định, 20 câu ra 2); mỗi cuộc họp chỉ hiện tối đa 12 việc.
+- [ ] Người dùng quyết: màn 320px có đầu trang dính cao khoảng 175px và sơ đồ 8 nhánh phải kéo ngang.
+- [ ] Bộ máy: "trước ngày mùng năm tháng một" mất chữ "trước"; "hai giờ chiều mai" chỉ còn "chiều mai"; "nếu mà giảm như vậy thì phải..." bị nhận là việc.
+- [ ] Bộ máy: một đoạn lặp y hệt hơn 100 lần (28.000 từ) mất khoảng 10 giây.
+- [ ] Bản ghi chỉ có âm thanh (máy không nhận dạng trực tiếp) vẫn mất nếu app bị tắt giữa lúc ghi: bản cất tạm chỉ giữ chữ.
+- [ ] `setCapture` không thu hồi object URL cũ; bấm ghi ngay khi vừa dừng thì không có phản hồi.
 
 ## Ghi nhanh
 - WebKitGTK (`webkit2gtk-driver` + selenium + xvfb) chạy được bản PWA với user agent iPhone: bắt lỗi riêng của WebKit mà Chromium không có, không cần máy Mac.
@@ -70,5 +80,6 @@
 - 2026-11-13 | nhánh ccr-58431d82-km60c8 | lượt 2: dựng lại từ git, JSON thô hỏng, giới hạn ô nhập, báo cáo | pytest 100/100, E2E 20/20, CI Tests #5 và Mobile build #5 xanh | sửa 5 lỗi (0 nghiêm trọng) | 1 lần đỏ do bài test (khẳng định độ dài 200 so với 199) | khoảng 20 phút
 - 2026-11-14 | nhánh ccr-917aaad6-9ufq0r | nâng cấp (không phải lượt test-fix-bug): nói ra văn bản bằng nhận dạng của thiết bị, tóm tắt và sơ đồ tư duy bằng thuật toán, app chạy độc lập | pytest 100 → 118, E2E 20 → 31, thêm 18 test JVM cho Android | 2 lần đỏ trên CI do phông chữ khác máy phát triển (đã sửa ở `mindmap.js` và bài test)
 - 2026-11-14 | nhánh ccr-917aaad6-9ufq0r | thêm tính năng nhập bản ghi âm có sẵn (không cần AI): plugin Android/iOS nhận dạng từ file, Chrome nhận dạng từ MediaStreamTrack | pytest 120, E2E 34, JVM 41 | chưa thử trên máy thật
-- 2026-11-14 | nhánh ccr-917aaad6-9ufq0r | lượt test-fix-bug: nhập file, nhận dạng giọng nói, bộ máy không cần AI, giao diện điện thoại, plugin | pytest 120 → 122, E2E 34 → 38, JVM 41 → 42 | sửa 10 lỗi (3 cao) + 1 khẳng định lỏng | 1 lần đỏ trên CI do phông rộng hơn (lộ thêm lỗi nút không xuống dòng, đã sửa) | khoảng 1 giờ
+- 2026-11-14 | nhánh ccr-917aaad6-9ufq0r | lượt test-fix-bug: nhập file, nhận dạng giọng nói, bộ máy không cần AI, giao diện điện thoại, plugin | pytest 120 → 122, E2E 34 → 38, JVM 41 → 42 | sửa 10 lỗi (3 cao) + 1 khẳng định lỏng | 1 lần đỏ trên CI do phông rộng hơn (lộ thêm lỗi nút không xuống dòng, đã sửa) | 36 phút
 - 2026-12-30 | nhánh ccr-917aaad6-9ufq0r | sửa lỗi iPhone không nhận dạng được giọng nói, thêm nhập bản ghi âm trên iPhone: bản PWA mang theo bộ nhận dạng tiếng Việt chạy trong trang | pytest 127 → 133, E2E 39 → 47, thêm 18 test Node | sai 9% số từ trên 361 câu FLEURS | sửa thêm: tab riêng tư không giữ được bản ghi âm, thời lượng hiện 00:00 khi tự bấm xử lý | chưa thử trên iPhone thật
+- 2027-01-01 | nhánh ccr-917aaad6-9ufq0r | sha 4e8bb3f | toàn diện: sơ đồ theo mạch người nói, quãng dừng, luồng điện thoại, máy chủ | pytest 141 → 159, E2E 49 → 58, Node 27 → 32, JVM 45 | sửa 24 lỗi (1 nghiêm trọng, 7 cao) trong 11 commit | chưa đẩy lên, chưa có CI | 83 phút
