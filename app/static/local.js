@@ -101,13 +101,20 @@
         return open().then(work);
       });
     }
+    // Trình duyệt báo máy hết chỗ bằng tiếng Anh ("The current transaction exceeded its quota limitations."): nói rõ phải làm gì
+    function storeError(error, fallback) {
+      if (!error || error.name !== 'QuotaExceededError') return error || new Error(fallback);
+      const full = new Error('Máy đã hết chỗ trống nên chưa lưu được. Hãy xóa bớt ảnh, video trong máy hoặc các cuộc họp cũ rồi thử lại.');
+      full.name = error.name;
+      return full;
+    }
     function run(store, mode, work) {
       return link((db) => new Promise((resolve, reject) => {
         let result;
         const tx = db.transaction(store, mode);
         tx.oncomplete = () => resolve(result);
-        tx.onerror = () => reject(tx.error || new Error('Lỗi kho dữ liệu'));
-        tx.onabort = () => reject(tx.error || new Error('Không ghi được (có thể máy đã hết dung lượng)'));
+        tx.onerror = (event) => reject(storeError((event.target && event.target.error) || tx.error, 'Lỗi kho dữ liệu'));
+        tx.onabort = () => reject(storeError(tx.error, 'Không ghi được (có thể máy đã hết dung lượng)'));
         const request = work(tx.objectStore(store));
         if (request) request.onsuccess = () => { result = request.result; };
       }));
@@ -127,8 +134,8 @@
         let found = false;
         const tx = db.transaction(store, 'readwrite');
         tx.oncomplete = () => resolve(found);
-        tx.onerror = () => reject(tx.error || new Error('Lỗi kho dữ liệu'));
-        tx.onabort = () => reject(tx.error || new Error('Không ghi được (có thể máy đã hết dung lượng)'));
+        tx.onerror = (event) => reject(storeError((event.target && event.target.error) || tx.error, 'Lỗi kho dữ liệu'));
+        tx.onabort = () => reject(storeError(tx.error, 'Không ghi được (có thể máy đã hết dung lượng)'));
         const objects = tx.objectStore(store);
         const probe = objects.count(value.id);
         probe.onsuccess = () => {

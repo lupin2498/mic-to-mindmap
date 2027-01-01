@@ -1782,6 +1782,34 @@ step('doc-lap-nhap-file-som: vừa mở app đã chọn file, plugin chưa kịp
   eq((await nativeCalls(old, 'fileTranscribe')).length, 0, 'không gọi nhận dạng');
 });
 
+step('loi-du-lieu: máy chủ từ chối dữ liệu thì báo bằng lời, không đưa nguyên JSON ra màn hình', async (ctx) => {
+  const page = ctx.page = await open(API + '/', PHONE);
+  await page.evaluate(() => { const box = document.querySelector('#meeting-title'); box.removeAttribute('maxlength'); box.value = 'x'.repeat(300); });
+  await page.fill('#manual-transcript', 'Chúng ta thống nhất chọn phương án giao hàng nhanh.');
+  await page.click('#btn-analyze-text');
+  await until(async () => (await page.textContent('#toast')).startsWith('Dữ liệu chưa hợp lệ: title: '), 'câu báo đọc được');
+  assert(!/[{}\[\]]/.test(await page.textContent('#toast')), `không lộ JSON: ${await page.textContent('#toast')}`);
+}, { allow: /422/ });
+
+step('doc-lap-day-bo-nho: máy hết chỗ trống thì báo bằng tiếng Việt, chữ vẫn còn trên màn hình, có chỗ lại thì lưu được', async (ctx) => {
+  const page = ctx.page = await open(WWW, PHONE);
+  const cdp = await page.context().newCDPSession(page);
+  // hạn mức thật của trình duyệt, không phải lỗi giả
+  const quota = (size) => cdp.send('Storage.overrideQuotaForOrigin', Object.assign({ origin: new URL(WWW).origin }, size ? { quotaSize: size } : {}));
+  const toast = () => page.textContent('#toast');
+  const text = 'Chúng ta thống nhất chọn phương án giao hàng nhanh. Anh Bình phụ trách viết tài liệu hướng dẫn trước thứ sáu.';
+  await page.click('.tab[data-tab="record"]');
+  await page.fill('#meeting-title', 'Máy hết chỗ');
+  await page.fill('#manual-transcript', text);
+  await quota(1);
+  await page.click('#btn-analyze-text');
+  await until(async () => /hết chỗ trống/.test(await toast()), 'báo máy hết chỗ bằng tiếng Việt');
+  eq(await page.inputValue('#manual-transcript'), text, 'văn bản chưa lưu vẫn còn để bấm lại');
+  await quota(0);
+  await page.click('#btn-analyze-text');
+  await waitResult(page, 'Máy hết chỗ');
+});
+
 step('doc-lap-mat-ket-noi-kho: iPhone cắt kết nối kho dữ liệu khi app nằm nền, quay lại vẫn lưu và mở được', async (ctx) => {
   const page = ctx.page = await open(null, PHONE, { speech: 'native' });
   await page.addInitScript(() => {
