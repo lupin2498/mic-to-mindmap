@@ -1,11 +1,3 @@
-/* Phần tính toán của bộ nhận dạng giọng nói CHẠY NGAY TRÊN MÁY (không gọi dịch vụ của trình duyệt hay máy chủ).
-   Không đụng tới DOM, mạng hay onnxruntime nên chạy được trong Web Worker lẫn trong Node (tests/test_asr.py).
-
-   - Resampler:  đổi tần số lấy mẫu (micro 44,1/48 kHz -> 16 kHz), nhận âm thanh từng khúc nối tiếp nhau;
-   - fbank:      80 dải mel log, giống hệt kaldi-native-fbank mà mô hình được huấn luyện cùng;
-   - Segmenter:  cắt dòng âm thanh thành đoạn ngắn ở chỗ người nói ngừng, không bỏ sót đoạn nào có tiếng;
-   - decodeGreedy: giải mã transducer (encoder / decoder / joiner do nơi gọi chạy);
-   - Tokenizer:  ghép mảnh từ thành từ (từ thành câu: ../sentences.js). */
 (function (root) {
   'use strict';
   const RATE = 16000;
@@ -15,9 +7,7 @@
   const MELS = 80;
   const FRAME_SECONDS = 0.04;      // mỗi khung ra của encoder là 4 khung fbank
 
-  // ------------------------------------------------------------ đổi tần số lấy mẫu
   function gcd(a, b) { return b ? gcd(b, a % b) : a; }
-  /* Lọc sinc có cửa sổ Hann, chạy theo khúc: đầu ra của các khúc nối lại giống hệt đổi một lần cả dòng. */
   class Resampler {
     constructor(inRate, outRate) {
       this.inRate = Math.round(inRate);
@@ -77,7 +67,6 @@
     }
   }
 
-  // ------------------------------------------------------------------ fbank
   const cosTable = new Float64Array(FFT / 2);
   const sinTable = new Float64Array(FFT / 2);
   for (let i = 0; i < FFT / 2; i++) {
@@ -135,8 +124,6 @@
     return bank;
   })();
   const EPS = 1.1920928955078125e-07;
-  /* samples: Float32Array 16 kHz trong [-1, 1] -> {data: Float32Array [frames * 80], frames}.
-     Cùng tùy chọn với sherpa-onnx: snip_edges = false, cửa sổ Povey, bỏ thành phần một chiều, không dither. */
   function fbank(samples) {
     const n = samples.length;
     const frames = Math.floor((n + HOP / 2) / HOP);
@@ -170,10 +157,6 @@
     return { data, frames };
   }
 
-  // ------------------------------------------------------ cắt đoạn theo quãng ngừng
-  /* Quãng ngừng cần có để cắt, theo độ dài đoạn đang mở (giây): đoạn còn ngắn thì chờ ngừng lâu hơn để mô hình có đủ
-     ngữ cảnh, đoạn đã dài thì ngừng một chút cũng cắt. Đã đo trên 37 phút tiếng Việt thật (FLEURS): cắt ở quãng ngừng
-     0,5 giây làm sai 12,1% số từ, cắt theo bảng này còn 10,8%, đúng ranh giới từng câu là 9,8%. */
   const PAUSE_BY_LENGTH = [[5, 1.6], [10, 0.9], [16, 0.5], [19, 0.25], [Infinity, 0.1]];
   const MAX_SEGMENT = 22;          // giây; quá mức này thì cắt ở chỗ nhỏ tiếng nhất trong 6 giây cuối
   const HISTORY = 1000;            // khung 10 ms dùng để ước lượng mức ồn nền và mức tiếng nói (10 giây)
@@ -182,9 +165,6 @@
   const SILENT = 30;               // im lặng từ chừng này khung thì chắc chắn người nói đang nghỉ
   const BLIP = 12;                 // tiếng ngắn hơn chừng này khung nằm giữa quãng nghỉ là tiếng động, không phải một từ
 
-  /* Nhận âm thanh 16 kHz từng khúc, trả về các đoạn đã khép. Đoạn: {samples, start (giây), pause (giây im lặng sau
-     đoạn, 0 = bị cắt giữa chừng vì quá dài), rests (các quãng nghỉ trước tiếng nói trong đoạn: [từ, tới], giây tính từ đầu
-     đoạn)}. Chỉ bỏ phần im lặng ở đầu đoạn, mọi thứ có tiếng đều được giữ. */
   class Segmenter {
     constructor() {
       this.parts = [];             // khúc âm thanh của đoạn đang mở
@@ -246,7 +226,6 @@
       if (this.quietRun >= need * 100) {
         this.cut(this.levels.length - (this.quietRun >> 1), this.quietRun / 100);
       } else if (seconds >= MAX_SEGMENT) {
-        // người nói không ngừng: cắt ở khung nhỏ tiếng nhất trong 6 giây cuối (chừa nửa giây sát mép)
         let best = this.levels.length - 50;
         for (let i = this.levels.length - 600; i < this.levels.length - 50; i++) if (this.levels[i] < this.levels[best]) best = i;
         this.cut(best, 0);
@@ -271,7 +250,6 @@
       parts.forEach((part, i) => out.set(part, i * HOP));
       return out;
     }
-    /* Khép đoạn đang mở tại khung thứ `frame`; phần còn lại thành đầu của đoạn sau. */
     cut(frame, pause) {
       const start = (this.position - this.length) / RATE;
       const head = this.parts.slice(0, frame);
@@ -284,7 +262,6 @@
       this.heard = pause === 0;                    // cắt giữa lời nói: đoạn sau đang có tiếng sẵn
       if (head.length) this.closed.push({ samples: this.join(head), start, pause, rests });
     }
-    /* Các quãng nghỉ có tiếng nói theo sau trong `frames` khung đầu của đoạn đang mở. */
     rests(frames) {
       const out = [];
       let from = -1, quiet = 0, loud = 0;
@@ -302,12 +279,10 @@
       }
       return out;
     }
-    /* Đoạn đang mở (để hiện chữ tạm trong lúc nói); null nếu chưa có tiếng. */
     open() {
       if (!this.heard || !this.parts.length) return null;
       return { samples: this.join(this.parts), start: (this.position - this.length) / RATE, pause: 0 };
     }
-    /* Hết âm thanh (dừng ghi, tạm dừng, hết file): khép nốt đoạn đang mở. */
     flush() {
       if (this.rest.length) {
         const last = new Float32Array(HOP);
@@ -326,9 +301,6 @@
     }
   }
 
-  // ----------------------------------------------------------- giải mã transducer
-  /* Giải mã tham lam, mỗi khung nhiều nhất một mảnh từ (như sherpa-onnx). run = {decoder(context: number[]) -> vec,
-     joiner(frame, vec) -> Float32Array điểm từng mảnh}. Trả về [{id, frame}]. */
   async function decodeGreedy(encoded, frames, dim, run, options) {
     const opts = Object.assign({ contextSize: 2, blank: 0, unk: -1 }, options || {});
     const context = new Array(opts.contextSize - 1).fill(-1).concat(opts.blank);
@@ -347,8 +319,6 @@
     return out;
   }
 
-  // ------------------------------------------------------------------ mảnh từ -> từ
-  /* tokens.txt: mỗi dòng "<mảnh> <số>". "▁" ở đầu mảnh là bắt đầu một từ mới. */
   class Tokenizer {
     constructor(text) {
       this.pieces = [];
@@ -358,7 +328,6 @@
       }
       this.unk = this.pieces.indexOf('<unk>');
     }
-    /* [{id, frame}] -> [{text, start (giây, tính từ đầu đoạn)}], chữ thường (mô hình viết hoa toàn bộ). */
     words(tokens) {
       const out = [];
       for (const { id, frame } of tokens) {
@@ -373,9 +342,6 @@
     }
   }
 
-  /* Mô hình nghe trọn đoạn rồi mới viết nên hay đặt từ đầu tiên sau quãng nghỉ vào ngay lúc bắt đầu nghỉ: quãng nghỉ bị tính hụt,
-     từ đó còn dính vào câu trước ("...như trước kia cà. Ri có thể..."). Không từ nào bắt đầu trong lúc im lặng: dời nó tới lúc có
-     tiếng trở lại. Vừa hết tiếng (LATE giây) thì vẫn có thể là từ vừa nói được viết hơi trễ, để yên. */
   const LATE = 0.25;
   function settleWords(words, rests) {
     return words.map((word) => {

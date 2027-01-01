@@ -1,9 +1,3 @@
-/* Web Worker chạy bộ nhận dạng giọng nói ngay trên máy: tải mô hình (một lần, lưu lại trong máy), nhận âm thanh từ
-   trang, trả về văn bản. Trang nói chuyện với worker qua asr.js; phần tính toán nằm ở asr-core.js và ../sentences.js.
-
-   Trang -> worker:  check | prepare | open {id, kind: 'live' | 'file'} | audio {id, samples, rate} | pause {id} | end {id} | cancel {id}
-   Worker -> trang:  model {downloaded, bytes, language} | load {phase, loaded, total} | ready | load-error {code, message}
-                     final {id, text, gap} | partial {id, text} | progress {id, seconds, waiting} | done {id, seconds} | error {id, message} */
 'use strict';
 importScripts('asr-core.js', '../sentences.js');
 const core = self.M2MAsrCore;
@@ -26,7 +20,6 @@ function fail(code, message) {
 }
 const pauseTick = () => new Promise((resolve) => { setTimeout(resolve, 0); });
 
-// ------------------------------------------------------------------- mô hình
 async function readManifest() {
   if (manifest) return manifest;
   const resp = await fetch(`${BASE}model.json`);
@@ -35,7 +28,6 @@ async function readManifest() {
   manifest.bytes = Object.values(manifest.files).reduce((sum, file) => sum + file.bytes, 0);
   return manifest;
 }
-/* Kho lưu mô hình trên máy. Trình duyệt chặn (chế độ riêng tư) thì trả null: vẫn chạy, chỉ là lần sau phải tải lại. */
 async function openStore() {
   try { return await caches.open(CACHE_PREFIX + (await readManifest()).id); } catch (_) { return null; }
 }
@@ -56,7 +48,6 @@ async function downloadPart(part, whole, onBytes) {
   const partial = part.from > 0 || part.to < whole;
   const resp = await fetch(part.url, partial ? { headers: { Range: `bytes=${part.from}-${part.to - 1}` } } : undefined);
   if (!resp.ok) throw fail('model-download', `${resp.status} ${resp.statusText}`);
-  // máy chủ không hỗ trợ tải theo khúc thì trả cả file: bỏ phần trước khúc cần lấy
   let skip = partial && resp.status !== 206 ? part.from : 0;
   const out = new Uint8Array(part.to - part.from);
   let filled = 0;
@@ -84,7 +75,6 @@ async function sha256(bytes) {
   const digest = new Uint8Array(await self.crypto.subtle.digest('SHA-256', bytes));
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
-/* Lấy một file của mô hình: khúc nào đã lưu trên máy thì dùng, khúc nào thiếu thì tải rồi lưu lại. */
 async function loadParts(file, store, onBytes) {
   const data = new Uint8Array(file.bytes);
   const parts = partKeys(file);
@@ -99,7 +89,6 @@ async function loadParts(file, store, onBytes) {
       try {
         const bytes = await downloadPart(part, file.bytes, (n) => onBytes(part.from + n, false));
         data.set(bytes, part.from);
-        // hết chỗ lưu: vẫn chạy bằng bản trong bộ nhớ
         if (store) await store.put(part.key, new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream' } })).catch(() => {});
         break;
       } catch (err) {
@@ -115,12 +104,10 @@ async function loadFile(file, store, onBytes) {
     const data = await loadParts(file, store, onBytes);
     const sum = await sha256(data);
     if (!sum || sum === file.sha256) return data;
-    // hỏng (bản lưu cũ, máy chủ trả nhầm khúc): bỏ hết rồi tải lại một lần nữa
     if (store) await Promise.all(partKeys(file).map((part) => store.delete(part.key)));
     if (attempt >= 2) throw fail('model-download', 'file tải về bị hỏng');
   }
 }
-/* Đã có bản mới chạy được: xóa mô hình của phiên bản cũ. */
 async function dropOldStores() {
   try {
     const current = CACHE_PREFIX + (await readManifest()).id;
@@ -128,7 +115,6 @@ async function dropOldStores() {
     await Promise.all(names.filter((name) => name.startsWith(CACHE_PREFIX) && name !== current).map((name) => caches.delete(name)));
   } catch (_) { /* không có kho lưu */ }
 }
-/* onnxruntime xin dành sẵn 4 GB địa chỉ cho bộ nhớ dùng chung; iPhone từ chối mức đó. Mô hình này cần chưa tới 1 GB. */
 function limitMemory() {
   const Real = WebAssembly.Memory;
   if (Real.m2mLimited) return;
@@ -194,7 +180,6 @@ function prepare() {
   return loading;
 }
 
-// ---------------------------------------------------------------- nhận dạng một đoạn
 async function recognize(samples) {
   const { ort } = self;
   const { encoder, decoder, joiner, tokenizer, contextSize } = engine;
@@ -222,7 +207,6 @@ async function recognize(samples) {
   return tokenizer.words(tokens);
 }
 
-// -------------------------------------------------------------------- việc đang mở
 function openJob(id, kind) {
   const job = {
     id, kind, segmenter: new core.Segmenter(), resampler: null, rate: 0, queue: [], ended: false, cancelled: false,
@@ -232,7 +216,6 @@ function openJob(id, kind) {
   jobs.push(job);
 }
 function enqueue(job, segments) {
-  // giữ dạng 16 bit: đang chờ tải mô hình mà người dùng nói cả tiếng thì cũng chỉ tốn khoảng 115 MB
   for (const segment of segments) job.queue.push(Object.assign({}, segment, { samples: core.toInt16(segment.samples) }));
 }
 function feed(job, samples, rate) {
@@ -258,7 +241,6 @@ function showPartial(job, text) {
 }
 function report(job) {
   const waiting = job.queue.reduce((sum, item) => sum + item.samples.length / core.RATE, 0);
-  // với file: phần chưa thành đoạn (đang mở) coi như chưa xử lý
   postMessage({ type: 'progress', id: job.id, seconds: job.finished, waiting, received: job.received });
 }
 let pumping = false;
@@ -279,7 +261,6 @@ async function pump() {
         const words = core.settleWords(await recognize(core.toFloat32(item.samples)), item.rests);
         if (job.cancelled) continue;
         job.finished = item.start + item.samples.length / core.RATE;
-        // đoạn được cắt ở giữa quãng ngừng: nửa sau của quãng ngừng cũng chưa có từ nào
         job.sentences.add(words, item.start, job.finished + item.pause / 2);
         job.interimAt = Math.max(job.interimAt, job.finished);
         showPartial(job, job.sentences.pending());
@@ -291,7 +272,6 @@ async function pump() {
         postMessage({ type: 'done', id: job.id, seconds: job.received });
         continue;
       } else if (job.kind === 'live' && job.received - job.interimAt >= Math.max(INTERIM_SECONDS, 2.5 * job.interimCost)) {
-        // chữ tạm: nhận dạng phần đang nói dở. Máy chậm thì tự giãn nhịp ra để không chiếm hết bộ xử lý
         job.interimAt = job.received;
         const open = job.segmenter.open();
         if (open) {
@@ -304,7 +284,6 @@ async function pump() {
       await pauseTick();                                   // cho âm thanh mới và lệnh hủy chen vào
     }
   } catch (err) {
-    // không nạp được mô hình hoặc hết bộ nhớ giữa chừng: báo cho mọi việc đang mở
     for (const job of jobs.splice(0)) postMessage({ type: 'error', id: job.id, code: err.code || 'unknown', message: String(err.message || err) });
   } finally {
     pumping = false;

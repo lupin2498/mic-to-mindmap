@@ -10,6 +10,7 @@ from .engine_data import DATA
 from .mindmap import normalize_mindmap
 from .outline import TALK_SENTENCES, announced_name, bare_words, cues_of, item_of, main_phrase, outline
 from .textutil import (
+    CLAUSE_WORDS,
     COMPOUNDS,
     CONJUNCTIONS,
     DUE_RE,
@@ -25,7 +26,9 @@ from .textutil import (
     clause_scores,
     digits_for_words,
     edge_scores,
+    end_score,
     find_phrase,
+    is_number,
     is_word_char,
     item_at,
     keyphrase_stats,
@@ -118,6 +121,24 @@ ASSIGN_FAVOR_AFTER = set(DATA["assign_favor_after"])
 ASSIGN_AND = set(DATA["assign_and"])
 _ASSIGN_OPEN = _plain_index("assign_open")
 _ASSIGN_TRAITS = _plain_index("assign_traits")
+_OBJECT_VERBS = _plain_index("assign_object_verbs")   # động từ cần một người đứng sau: "nhắc | kế toán chuyển tiền"
+DUE_GOES_ON = set(DATA["due_goes_on"])              # đứng sau hạn chót mà việc vẫn chưa hết: "trong tuần này | rồi gửi cho anh"
+BACK_HEADS = set(DATA["back_heads"])                # "phía sau", "cửa trước": "sau", "trước" không thuộc về hạn chót
+TURN_END = DATA["turn_end"]
+TURN_START = DATA["turn_start"]
+TURN_OPEN = set(DATA["turn_open"])
+_TURN_PHRASES = _plain_index("turn_phrases")        # mở đầu một lượt nói khác: "ai có ý kiến gì nữa không"
+TURN_NOT_START = set(DATA["turn_not_start"])       # ngay trước tên người thì đó không phải đầu lượt nói mới: "các anh", "đưa bố xem"
+TURN_BEFORE_CALL = set(DATA["turn_before_call"])   # cuối câu, trước lời gọi: "một bao đó | anh", "soạn rồi | anh"
+DUE_CLOSERS = set(DATA["due_closers"])
+AGREED_TAIL = set(DATA["agreed_tail"])
+CLAUSE_MARKS = set(DATA["clause_marks"])
+_FAVOR_PEOPLE = _plain_index("favor_people")        # "giúp | nhà trường", "giùm | tụi em"
+NUMBER_UNITS = set(DATA["number_units"])            # "trước ba mươi | phút": số lượng, không phải ngày ba mươi
+PLACE_BEFORE = set(DATA["place_before"])            # "đưa bé xuống | phòng y tế": nơi đến, không phải người nhận việc
+CLAUSE_SOFT_MARKS = set(DATA["clause_soft_marks"])
+NAME_GOES_ON = set(DATA["name_goes_on"])           # sau tên người mà là những từ này thì người đó là chủ ngữ của câu sau
+TOPIC_MAIN_HEADS = set(DATA["topic_main_heads"])
 _ASSIGN_FIRST = _plain_index("assign_first")
 _ASSIGN_TAKE = _plain_index("assign_take")
 _ASSIGN_SELF_TALK = _plain_index("assign_self_talk")
@@ -144,6 +165,12 @@ _CALLED_PRONOUNS = {"em", "bạn", "cậu", "con", "cháu", "ông", "bà", "mày
 # người nhờ: "giúp anh", "hộ em"
 _ASKERS = {"anh", "chị", "em", "tôi", "mình", "tui", "cô", "chú", "bác", "thầy", "sếp", "với", "tớ", "con", "cháu"}
 # đang nói trong buổi họp "hôm nay", "tuần này" thì có thể là việc vừa làm, chưa chắc là hạn
+_GOES_ON = {"nên", "thì", "là", "rồi", "vì"}
+_PRAISE = {"lắm", "quá", "ghê", "dữ"}
+_NOT_OR_ASK = {"không", "hông", "chưa"}
+_BEFORE_NOT = {"tôi", "tui", "mình", "em", "anh", "chị", "bác", "cô", "chú", "con", "cháu", "nó", "họ", "ta", "thì", "mà", "nếu", "vẫn", "cũng", "còn", "là"}
+_TOLD_AFTER = {"khỏi", "nên", "mà", "giờ", "chứ", "đó", "đấy"}
+_NUMBER_ENDS = {"mươi", "mười", "mốt", "một", "hai", "ba", "bốn", "tư", "lăm", "nhăm", "năm", "sáu", "bảy", "tám", "chín"}
 _NOW_TIMES = {"hôm nay", "bữa nay", "sáng nay", "trưa nay", "tuần này"}
 # từ đệm giữa tên và việc mà không phải lời yêu cầu: "đạt tự lên danh sách"
 _QUIET_FILLERS = {"tự", "cứ"}
@@ -164,6 +191,18 @@ _ORDINAL_DAYS = {"thứ hai", "thứ ba", "thứ tư", "thứ năm", "thứ sáu
 _TERMINAL = ".,;:… "
 _CLOSERS = "\"'”’)]»"
 
+# sau "thôi", "vậy" mà là những từ này thì chắc là lời chốt: "thôi khỏi mướn", "vậy từ mùng một ..."
+_SETTLE_FIRM = {"không", "hông", "khỏi", "từ"}
+_LOOK_AGAIN = {"hỏi", "xem", "coi", "tính", "báo", "làm", "đọc", "lấy"}   # "để em hỏi thêm hai chỗ khác", "để em xem lại hợp đồng" là nhận việc
+_CONDITIONS = {"nếu", "hễ", "lỡ", "nhỡ"}
+_STILL_SETTLING = {"mà", "vì", "do", "tại", "cho", "là", "thì", "và", "đâu", "ạ", "các", "mọi"}
+_HANDING = {"giao", "phân", "là", "cử", "chỉ", "ủy", "uỷ"}   # "giao cho", "phân công", "là phần của", "chỉ định"
+_BEFORE_STILL = {"xem", "coi", "chỉ", "vẫn", "đang", "không", "chưa", "là", "cũng", "mà", "hỏi", "nếu"}   # "còn" ở đây là "vẫn còn", không phải lời chuyển ý
+_DOERS = HONORIFICS | _SPEAKERS | {"người", "khách", "họ", "nó", "ai", "ta", "tụi", "bọn", "mình"}
+WORK_REACH = 40      # một lời giao việc dài nhất chừng này từ
+WORK_LOOK = 16       # nhìn chừng này từ để biết ở đây có ai được giao việc không
+WORK_LEFT = 4        # phần thừa ngắn hơn chừng này từ thì không tách thành câu riêng
+TURN_BREAK = 25      # điểm ranh giới từ mức này trở lên thì chắc là đã sang lượt nói khác
 TOPIC_WORDS = 12     # phần nêu việc đứng trước tên ("danh sách học sinh khối tám thì cô yến lập") dài hơn mức này là một câu khác
 MAX_SUMMARY = 12
 MAX_DECISIONS = 6
@@ -274,8 +313,10 @@ def _told_time(low: str, start: int, end: int) -> bool:
     if after and strip_punct(after[0]) == "nào":
         return True
     last = strip_punct(before[-1]) if before else ""
-    if low[start:end] in ("hôm nay", "bữa nay") and last in _COUNTS:
-        return True   # "kêu rột rột ba bữa nay rồi"
+    if last == "từ" and after and strip_punct(after[0]) in ("mà", "tới", "đến", "rồi", "giờ"):
+        return True   # "em gửi họ từ thứ năm mà chưa thấy trả lời"
+    if low[start:end] in ("hôm nay", "bữa nay") and last in _COUNTS and not (len(before) > 1 and match_at([strip_punct(before[-2])], 0, _ORG_UNITS) > 0):
+        return True   # "kêu rột rột ba bữa nay rồi"; còn "giao cho tổ hai | hôm nay"
     if low[start:end] == "mai" and last in ASSIGN_HONORIFICS:
         return True   # "chị mai anh gọi lại": Mai là tên người
     tail = low[start:end].split(" ")[-1]
@@ -312,6 +353,11 @@ def find_due(sentence: str) -> str:
         if times[i][2]:
             k = i
             break
+    if low.startswith("lúc ", times[k][0]):   # "đoàn xuống lúc tám giờ nên phải dọn xong | trước bảy rưỡi"
+        for i in range(k + 1, len(times)):
+            if low.startswith("trước ", times[i][0]):
+                k = i
+                break
     while k + 1 < len(times):
         between = [strip_punct(w) for w in ws_words(low[times[k][1]:times[k + 1][0]])]
         if not between or len(between) > 4 or find_phrase(between, _DUE_FIX) < 0:
@@ -448,6 +494,9 @@ def _due_at(low: list[str], i: int) -> int:
     """Số từ của cụm thời hạn bắt đầu đúng ở vị trí i (0 nếu không có)."""
     for size in range(min(7, len(low) - i), 0, -1):
         if _DUE_RE.fullmatch(" ".join(low[i:i + size])):
+            after = i + size
+            if after < len(low) and low[after] in NUMBER_UNITS and low[after - 1] in _NUMBER_ENDS:
+                continue   # "báo trước ba mươi | phút"
             return size
     return 0
 
@@ -511,6 +560,13 @@ def _is_over(low: list[str]) -> bool:
         if low[i] == "rồi" and (low[i + 1] in _THIRD_PERSON or (i + 2 < end and low[i + 1] in HONORIFICS and low[i + 2] == "ấy")):
             return True
     return False
+
+
+def _just_told(low: list[str], at: int, end: int) -> bool:
+    """Lời khen, lời kể: "hân với thy tập bài mở màn nghe hay lắm", "thầy tâm cho mượn hội trường lớn rồi khỏi tốn tiền thuê"."""
+    if low[end - 1] in _PRAISE:
+        return True
+    return any(low[i] == "rồi" and low[i + 1] in _TOLD_AFTER for i in range(at + 1, end - 1))
 
 
 def _past_at(low: list[str], due: str) -> int:
@@ -577,11 +633,12 @@ def _spoken_name(bare: list[str], low: list[str], i: int, honor: int, participan
             role = match_at(low, i + unit, _ASSIGN_ROLES) if i + unit < n else 0
             if role > 0:   # "bên tạp vụ", "phòng kế toán"
                 return unit + role, capitalize_first(" ".join(bare[i:i + unit + role])), "org"
-            if i + unit + 1 < n and low[i + unit] in _COUNTS and (asked or _verb_follows(low, _skip_fillers(low, i + unit + 1)[0])):   # "nhóm hai"
+            if i + unit < n and low[i + unit] in _COUNTS and (asked or low[i + unit + 1:i + unit + 2] == ["ơi"]
+                                                              or _verb_follows(low, _skip_fillers(low, i + unit + 1)[0])):   # "nhóm hai"
                 return unit + 1, capitalize_first(" ".join(bare[i:i + unit + 1])), "org"
-            if i + unit + 2 < n and (low[i + unit] + " " + low[i + unit + 1]) in PAIRS:   # "đội an toàn", "tổ bảo trì"
+            if i + unit + 1 < n and (low[i + unit] + " " + low[i + unit + 1]) in PAIRS:   # "đội an toàn", "tổ bảo trì"
                 k = _skip_fillers(low, i + unit + 2)[0]
-                if asked or _verb_follows(low, k):
+                if asked or low[i + unit + 2:i + unit + 3] == ["ơi"] or _verb_follows(low, k):
                     return unit + 2, capitalize_first(" ".join(bare[i:i + unit + 2])), "org"
             for more in (1, 2, 3):
                 j = i + unit + more
@@ -639,7 +696,7 @@ def _polite(low: list[str], at: int, end: int) -> bool:
             return True
         if low[k] == "đi" and (k + 1 == n or low[k + 1] == "để" or _due_at(low, k + 1) > 0):
             return True
-        if (low[k] in ASSIGN_FAVOR and k + 1 < n and (low[k + 1] in _ASKERS or low[k + 1] in ASSIGN_FAVOR_AFTER)
+        if (low[k] in ASSIGN_FAVOR and k + 1 < n and (low[k + 1] in _ASKERS or low[k + 1] in ASSIGN_FAVOR_AFTER or match_at(low, k + 1, _FAVOR_PEOPLE) > 0)
                 and (low[k - 1] + " " + low[k]) not in PAIRS and (low[k] + " " + low[k + 1]) not in PAIRS):
             return True
     return False
@@ -794,7 +851,7 @@ def _spoken_assignment(sentence: str, participants: list[str],
             if past >= 0:
                 return _NO_ASSIGNMENT
             handed = asked and low[until] != "để" and low[until] not in ASSIGN_TELL and kind != "guess"
-            if not handed or (j < n and (low[j] in ASSIGN_NOT_AFTER or words[j - 1][-1:] in (",", ";", ":", "."))):
+            if not handed or (j < n and (low[j] in ASSIGN_NOT_AFTER and _due_at(low, j) == 0 or words[j - 1][-1:] in (",", ";", ":", "."))):
                 continue   # "giao cho Bình, Lan sẽ hỗ trợ": phần sau là việc của người khác
             while j < n and (low[j] in ASSIGN_SOFT or low[j] in TRAIL_WORDS):
                 j += 1   # "tin xăng dầu là phần của ban kinh tế nhé | có giá mới thì đẩy lên"
@@ -831,6 +888,8 @@ def _spoken_assignment(sentence: str, participants: list[str],
             sure = kind != "all" or due.lower() not in _NOW_TIMES
         if not sure and takes:
             sure = kind != "all"
+        if not (sure or settled) and _just_told(low, j, end):
+            continue
         # "các bạn", "mọi người" kèm phần nói trước thường là lời dẫn trong bài nói ("nếu hay thì các bạn theo dõi nhé")
         if not (sure or settled) and (kind == "guess" or (kind == "all" and not ((asked or polite) and topic[1] == 0)) or (at > lead and until == at)):
             continue   # chỉ có tên lạ, hay "cái máy anh tuấn mua": chưa đủ dấu hiệu giao việc
@@ -884,13 +943,14 @@ def _self_assignment(sentence: str) -> tuple[int, tuple[int, int]]:
         helps = low[end - 1] == "cho"   # "để em hỏi giá lại cho"
         will = "sẽ" in low[k + first:j]   # "anh sẽ làm việc với bên cung cấp"
         talk = match_at(low, j, _ASSIGN_SELF_TALK)   # "để em xem", "để mình nói thêm"; "làm việc với khách" thì không
-        talk = talk > 0 and talk >= match_at(low, j, _ASSIGN_VERBS)
+        talk = talk > 0 and talk >= match_at(low, j, _ASSIGN_VERBS) and not (low[j] in _LOOK_AGAIN and j + 2 < n and low[j + 1] in ("lại", "thêm", "giá"))
         if not (offered or take > 0 or dated or will) or (talk and not dated and take == 0 and not helps):
             continue
         until = p
         while until > lead and low[until - 1] in ("thì", "thôi"):
             until -= 1
-        kept = until - lead >= 1 and until - lead <= TOPIC_WORDS and (named or until < p or low[p] == "thì" or _due_at(low, p) > 0)
+        whole = take > 0 and match_at(low, j, _ASSIGN_HANDOVER) >= end - j - helps   # "ruộng dưới để tui lo", "khăn bàn để em lo cho"
+        kept = until - lead >= 1 and until - lead <= TOPIC_WORDS and (named or until < p or low[p] == "thì" or _due_at(low, p) > 0 or whole)
         if offered and p > lead and not kept and not helps:
             continue   # "gửi sớm để em kiểm tra": mục đích
         if not kept and n - j < 2:
@@ -903,6 +963,17 @@ def _known_name(who: str) -> bool:
     """Tên có trong danh sách tên gọi, không phải từ lạ đứng sau xưng hô ("gửi lại anh | file thiết kế")."""
     last = _name_parts(who)[-1]
     return last in GIVEN_NAMES or last in HONOR_NAMES
+
+
+def _only_adverb(low: list[str], p: int) -> bool:
+    """"bị ép giá hoài | lấy đâu ra mà trả": "hoài" đứng sau một câu thì không phải tên người, trừ khi được gọi "hoài ơi"."""
+    return p > 0 and low[p] == "hoài" and not (p + 1 < len(low) and low[p + 1] == "ơi")
+
+
+def _takes_person(low: list[str], p: int) -> bool:
+    """Ngay trước p là động từ cần một người đứng sau: "nhắc | kế toán chuyển tiền", "liên hệ | bảo vệ xin mở cửa", "làm việc | với
+    bên vận chuyển": người này không phải người nhận việc."""
+    return any(p >= size and match_at(low, p - size, _OBJECT_VERBS) == size for size in (1, 2, 3))
 
 
 def _split_assignments(sentence: str, participants: list[str]) -> list[tuple[str, str, str]]:
@@ -920,12 +991,16 @@ def _split_assignments(sentence: str, participants: list[str]) -> list[tuple[str
     for p in range(4, n - 3):
         if p - begin < 4 or (low[p - 1] in ASSIGN_NOT_BEFORE or low[p - 1] in ASSIGN_HONORIFICS or low[p - 1] in ASSIGN_LEADS):
             continue
+        if _only_adverb(low, p):
+            continue
         led = low[p] in ASSIGN_LEADS or low[p] in ASSIGN_HONORIFICS
         unit = match_at(low, p, _ORG_UNITS) > 0 or match_at(low, p, _ASSIGN_ROLES) > 0
         if not led and not unit and low[p] not in GIVEN_NAMES and low[p] not in heads:
             continue
         if (low[p - 1] + " " + low[p]) in PAIRS or (not led and (low[p - 1] in GIVEN_NAMES or match_at(low, p - 1, _ORG_UNITS) > 0)):
             continue   # "liên hệ trung | tâm kiểm định", "xuân | quỳnh chọn đề tài", "tổ | bảo vệ dán"
+        if _takes_person(low, p):
+            continue
         who, kind, _, sure, topic, _ = _spoken_assignment(" ".join(words[p:]), participants)
         if not who or (kind == "name" and not _known_name(who)):
             continue
@@ -949,6 +1024,544 @@ def _split_assignments(sentence: str, participants: list[str]) -> list[tuple[str
     rest = " ".join(words[begin:])
     parts.append((rest, owner, find_due(rest)))
     return parts
+
+
+# ------------------------------------------------- tìm lời giao việc trong lượt nói dài, trước khi cắt câu
+def _turn_goes_on(low: list[str], i: int) -> bool:
+    """Từ đứng trước hay kết thúc một lượt nói, nhưng ở đây câu còn tiếp: "bận quá | nên ...", "dài quá | để anh cắt bớt",
+    "là tôi không | đồng ý đâu"."""
+    last = low[i - 1]
+    if low[i] in _GOES_ON or (last in _PRAISE and low[i] in ("để", "mà")):
+        return True
+    return (last in _NOT_OR_ASK and i >= 2 and low[i - 2] in _BEFORE_NOT and low[i] not in TURN_START
+            and not (i >= 3 and (low[i - 3] in ("cho", "với", "của", "cùng") or low[i - 3] in ASSIGN_FAVOR)))
+
+
+def _turn_scores(words: list[str], low: list[str]) -> list[int]:
+    """Điểm ranh giới giữa hai lượt nói bị dính liền: điểm cắt câu thường, cộng thêm cho lời nói miệng ("... nghen | ...", "... | dạ ...")."""
+    scores = clause_scores(words)
+    n = len(low)
+    for i in range(1, n):
+        bonus = (0 if _turn_goes_on(low, i) else TURN_END.get(low[i - 1], 0)) + TURN_START.get(low[i], 0)
+        if i + 1 < n and (low[i] + " " + low[i + 1]) in TURN_OPEN:
+            bonus += 25
+        someone = low[i] in ASSIGN_HONORIFICS and i + 1 < n and (low[i + 1] in GIVEN_NAMES or low[i + 1] in HONOR_NAMES)
+        if i >= 2 and low[i - 1] in _ASKERS and low[i] not in GIVEN_NAMES and low[i] not in HONOR_NAMES:
+            if low[i - 2] in ASSIGN_SOFT or low[i - 2] in TURN_END or low[i - 2] in TURN_BEFORE_CALL:
+                bonus += 30   # "... nha em | ...", "... không bác | ...", "... một bao đó anh | ..."
+            elif someone and (low[i - 2] == "cho" or low[i - 2] in ASSIGN_FAVOR):
+                bonus += 30   # "... từng cái khóa cho tui | ông hải kể ..."
+        if match_at(low, i, _TURN_PHRASES) > 0 and low[i - 1] not in _BEFORE_STILL:
+            bonus += 30   # "... mời thầy hiệu trưởng phát biểu | ai có ý kiến gì nữa không"
+        if low[i] == "còn" and low[i - 1] in _BEFORE_STILL:
+            bonus -= 40   # "hỏi thủ kho xem | còn bao nhiêu bao"
+        if low[i] == "rồi" and _verb_follows(low, _skip_fillers(low, i + 1)[0]):
+            bonus -= 30   # "chia ca với nhau | rồi báo lại": vẫn là một việc
+        for size in range(1, 5):   # "... đứng ra đảm nhận | giá thì nhất trí", "... không sến đâu | tiền lời thì gửi hết"
+            if i + size < n and low[i + size] == "thì":
+                if low[i] not in STOPWORDS and low[i] not in NOT_NAMES and (size == 1 or match_at(low, i, _TOPIC_HEADS) > 0):
+                    bonus += 15
+                break
+        scores[i] += bonus
+    return scores
+
+
+def _past_due(low: list[str], e: int, stop: int) -> int:
+    """Hạn nói nối sau lời nhờ: "nhé | trước thứ bảy phải có", "nhé | chậm nhất là thứ hai tuần sau", "nghen | xong trong tuần này"."""
+    while True:
+        i = e
+        while i < stop and i - e < 4 and (low[i] in DUE_TAIL or low[i] in DUE_PREPOSITIONS or low[i] == "phải") and _due_at(low, i) == 0:
+            i += 1
+        size = _due_at(low, i) if i < stop else 0
+        if size == 0 or i + size > stop:
+            return e
+        e = i + size
+        fix = match_at(low, e, _DUE_FIX) if e < stop else 0
+        if fix > 0 and e + fix < stop and _due_at(low, e + fix) > 0:   # "thứ ba | à quên thứ tư tuần tới"
+            e += fix
+            continue
+        while e < stop and low[e] in DUE_CLOSERS:
+            e += 1
+        return e
+
+
+def _clock_at(low: list[str], i: int) -> int:
+    """Giờ giấc: "bốn giờ", "mười một giờ", "7 giờ"."""
+    for size in (1, 2):
+        if i + size < len(low) and low[i + size] == "giờ":
+            for word in low[i:i + size]:
+                if word not in _COUNTS and not is_number(word):
+                    return 0
+            return size + 1
+    return 0
+
+
+def _agreed_end(low: list[str], e: int, stop: int) -> int:
+    """Lời tán thành nói ngay sau lời chốt: "bỏ mục đấy luôn nhé | mọi người tán thành cả rồi", "... hết cho mái ấm | ai cũng đồng ý hết rồi hen"."""
+    for i in range(e, min(e + 6, stop)):
+        size = match_at(low, i, _DECISION_PLAIN) or (2 if low[i] == "tán" else 0)
+        if size > 0:
+            after = i + size
+            while after < stop and low[after] in AGREED_TAIL:
+                after += 1
+            return after if after > i + size else e
+    return e
+
+
+def _trim_end(low: list[str], turn: list[int], at: int, end: int, least: int = -1000) -> int:
+    """Chỗ ranh giới tốt nhất phía trước end, để thử lại với đoạn ngắn hơn: phần sau có thể là câu của người khác."""
+    best = -1
+    for k in range(at + 3, end):
+        if turn[k] >= least and (best < 0 or turn[k] >= turn[best]) and low[k - 1] != "nghe" and _past_due(low, k, end) == k:
+            best = k
+    return best
+
+
+def _cue_start(low: list[str], turn: list[int], p: int, size: int) -> tuple[int, int]:
+    """Ở p có từ chốt dài size từ ("nhất trí", "thống nhất"): (nội dung chốt bắt đầu từ đâu, hết lời tán thành ở đâu).
+    "| giá thì nhất trí xe máy năm nghìn" thì nội dung nằm sau, số thứ hai là 0; "| ở sảnh thôi các bác nhất trí rồi nhé" thì nằm trước."""
+    after = p + size
+    while after < len(low) and low[after] in AGREED_TAIL:
+        after += 1
+    first, last = (max(0, p - 24), p - 8) if after > p + size else (max(0, p - 10), p)
+    best = first
+    for q in range(first, last + 1):
+        if q > 0 and (turn[q] >= turn[best] or (best == 0 and first > 0)):
+            best = q
+    if first == 0 and best > 0 and turn[best] < 5:
+        best = 0
+    return best, after if after > p + size else 0
+
+
+def _verb_end(low: list[str], at: int) -> int:
+    """Hết các động từ mở đầu việc: "gọi điện hỏi | giá", "kiểm tra lại | máy in"."""
+    j = at
+    while j < len(low):
+        size = match_at(low, j, _ASSIGN_VERBS) or (1 if low[j] in ASSIGN_MOTION or low[j] in ("lại", "thêm", "luôn", "ngay") else 0)
+        if size == 0:
+            break
+        j += size
+    return j
+
+
+def _closes(low: list[str], turn: list[int], e: int, stop: int) -> bool:
+    """Từ e là câu khác: "... bảng chung cuối tuần này | mấy bữa nay trời mưa"; còn "... tuần này rồi gửi", "... tối nay cho khách" thì chưa hết."""
+    if e >= stop:
+        return True
+    if low[e] in DUE_GOES_ON or _due_at(low, e) > 0:
+        return False
+    if (low[e] in _COUNTS or is_number(low[e])) and not (e + 1 < len(low) and low[e + 1] in ("bữa", "hôm", "ngày", "tháng", "năm")):
+        return False   # "đặt bàn tối nay | mười hai người"; còn "... tối nay | mấy bữa nay trời mưa" là câu khác
+    if turn[e] < 8 and _verb_follows(low, _skip_fillers(low, e)[0]):
+        return False
+    for i in range(e, min(e + 7, stop)):   # "canh con nước ba mươi này | xả thêm lần nữa nha"
+        if low[i] in TURN_START or low[i] == "thì" or turn[i] >= TURN_BREAK or (i > e and low[i] in ASSIGN_HONORIFICS) or low[i] in GIVEN_NAMES:
+            break
+        if low[i] in ASSIGN_SOFT:
+            return False
+    return True
+
+
+def _late_due(low: list[str], turn: list[int], e: int, stop: int) -> int:
+    """Hạn nói sau lời giải thích: "lọc lại danh sách giùm tui | còn chín bài thôi | thứ sáu đưa tui coi": hết hạn ở đâu; không có thì e."""
+    for i in range(e + 1, min(e + 8, stop)):
+        if low[i] in ("thì", "dạ", "vâng", "ừ") or turn[i] >= TURN_BREAK or low[i] in GIVEN_NAMES:
+            break
+        size = _due_at(low, i)
+        if size > 0:
+            after = i + size
+            asked = after >= stop or low[after] in DUE_CLOSERS or _verb_follows(low, _skip_fillers(low, after)[0])
+            return after if asked and " ".join(low[i:after]) not in _NOW_TIMES else e
+    return e
+
+
+def _work_end(low: list[str], turn: list[int], at: int, stop: int, settled: bool = False) -> int:
+    """Lời giao việc có việc bắt đầu ở at thì hết ở đâu, không quá stop. settled: lời chốt, trong đó mốc thời gian không phải chỗ hết."""
+    k = at + 1
+    due = at
+    while k < stop:
+        if low[k] in ASSIGN_SOFT or low[k] == "ạ" or (low[k] == "đi" and (k + 1 == stop or _due_at(low, k + 1) > 0 or (turn[k + 1] >= 12 and not _verb_follows(low, k)
+                                                                                                               and not _verb_follows(low, k + 1)))):
+            e = k + 1
+            if e < stop and low[e] in _ASKERS and not (e + 1 < stop and (low[e + 1] in GIVEN_NAMES or low[e + 1] in HONOR_NAMES)):
+                e += 1   # "nhé anh", "nha em"
+            e = _past_due(low, e, stop)
+            again = _skip_fillers(low, e)[0]
+            again += _clock_at(low, again)   # "chốt sáng thứ bảy nhé | bốn giờ xuất phát"
+            if again < stop and _verb_follows(low, again):   # "my vẽ nha | gửi bản nháp vô nhóm trước tối chủ nhật"
+                k = again + 1
+                continue
+            return e
+        if settled and low[k] == "nữa" and k + 1 < stop and low[k + 1] not in _STILL_SETTLING and low[k + 1] not in ASSIGN_SOFT and low[k + 1] not in AGREED_TAIL:
+            return k + 1   # "thôi mình không thuê bên đó nữa | để em hỏi thêm hai chỗ khác"
+        if k > at + 2 and turn[k] >= TURN_BREAK and _past_due(low, k, stop) == k:
+            return k
+        size = match_at(low, k, _DECISION_PLAIN) if k > at + 2 else 0
+        if size > 0:   # "... đứng ra đảm nhận | giá thì nhất trí xe máy năm nghìn"
+            e = _cue_start(low, turn, k, size)[0]
+            if e > at + 1 and turn[e] >= 0:
+                return e
+        whom = 0
+        if not settled and low[k] in ASSIGN_FAVOR and k + 1 < stop and (low[k - 1] + " " + low[k]) not in PAIRS:
+            whom = match_at(low, k + 1, _FAVOR_PEOPLE) or (1 if low[k + 1] in _ASKERS else 0)
+        if whom > 0 and k + whom < stop and not (k + 1 + whom < stop and (low[k + 1 + whom] in GIVEN_NAMES or low[k + 1 + whom] in HONOR_NAMES)):
+            e = k + 1 + whom   # "tưới cây giúp anh | em thấy vậy là hợp lý"; còn "soạn giùm chị | mấy câu trả lời" thì chưa hết
+            while e < stop and (low[e] in ASSIGN_SOFT or low[e] in ("với", "luôn", "ạ") or (low[e] == "cái" and (e + 1 == stop or low[e + 1] in ASSIGN_SOFT))):
+                e += 1
+            e = _past_due(low, e, stop)
+            if (k > _verb_end(low, at) or (e < stop and low[e] in TURN_START)) and _closes(low, turn, e, stop):
+                shut = due > at or low[e - 1] in ASSIGN_SOFT or (e < stop and turn[e] >= TURN_BREAK)   # "... giúp em nhé | hôm trước họ hứa thứ hai có"
+                return e if shut else _late_due(low, turn, e, stop)
+        size = _due_at(low, k)
+        if size > 0:
+            due = max(due, k + size)
+            e = _past_due(low, k, stop)
+            if not settled and e >= k + size and _closes(low, turn, e, stop):
+                return e
+        k += 1
+    if stop - at > CLAUSE_WORDS or stop < len(low):   # không thấy chỗ hết rõ ràng: lấy ranh giới tốt nhất, nhưng giữ hạn chót
+        e = _trim_end(low, turn, min(max(at, due - 3), stop), stop, 8)
+        if e > 0:
+            return e
+    return stop
+
+
+def _handed_at(words: list[str], low: list[str], turn: list[int], p: int, participants: list[str]) -> tuple[int, int, int, str]:
+    """Ở p có "giao cho", "là phần của" mà sau tên người không còn việc gì: "| hồ sơ thầu giao cho chú sáu nhé | năm ngoái mình làm hơi vội"."""
+    n = len(low)
+    none = (-1, -1, -1, "")
+    i = p + match_at(low, p, _ASSIGN_REQUEST)
+    if i == p or i >= n or low[p] not in _HANDING:
+        return none
+    honor = -1
+    if low[i] in ASSIGN_HONORIFICS and i + 1 < n and match_at(low, i, _ASSIGN_ROLES) == 0:
+        i, honor = i + 1, i
+    size, _, kind = _spoken_name(low, low, i, honor, participants, True)
+    if size == 0 or kind in ("guess", "all"):
+        return none
+    end = i + size
+    while end < n and (low[end] in ASSIGN_SOFT or low[end] in TRAIL_WORDS or low[end] in ASSIGN_FAVOR
+                       or (low[end] in _ASKERS and (low[end - 1] in ASSIGN_SOFT or low[end - 1] in ASSIGN_FAVOR))):
+        end += 1
+    end = _past_due(low, end, min(n, end + WORK_REACH))
+    best, value = -1, -1000
+    for q in range(max(0, p - TOPIC_WORDS), p - 1):
+        found = _spoken_assignment(" ".join(words[q:end]), participants)
+        if found[0] and found[3] and q + found[4][1] == p:
+            head = q + found[4][0]
+            score = (40 if q == 0 else turn[q]) + (50 if low[head] in TOPIC_MAIN_HEADS else 35 if match_at(low, head, _TOPIC_HEADS) > 0 else 0)
+            if score >= value:
+                best, value = q, score
+    return (best, best, end, "give") if best >= 0 else none
+
+
+def _given_at(words: list[str], low: list[str], turn: list[int], p: int, participants: list[str]) -> tuple[int, int, int, str]:
+    """Ở p có người được giao việc: (p, chỗ việc bắt đầu, hết lời giao việc, loại); không thì (-1, -1, -1, ""). Loại "maybe": "giàn giáo mặt
+    sau thì đội an toàn đi kiểm lại", có thể chỉ là lời kể, chỉ nhận khi cả bản ghi là một cuộc họp đang chia việc."""
+    n = len(low)
+    none = (-1, -1, -1, "")
+    handed = _handed_at(words, low, turn, p, participants)
+    if handed[0] >= 0 and (handed[2] >= n or not _verb_follows(low, _skip_fillers(low, handed[2])[0])):
+        return handed
+    look = min(n, p + WORK_LOOK)
+    for _ in range(4):
+        who, kind, j, _, topic, gap = _spoken_assignment(" ".join(words[p:look]), participants)
+        if who:
+            at, last = p + j - 1, _name_parts(who)[-1]
+            while at > p and low[at] != last:
+                at -= 1
+            if low[at] != last or at - p > 6:
+                who = ""   # "doanh thu tuần này giảm nhẹ | nhờ chị thu gọi lại mấy khách": người được giao ở chỗ khác
+        if who:
+            break
+        look = _trim_end(low, turn, p, look, 0)   # "bác thắng cập nhật bảng chung cuối tuần này | mấy bữa nay trời mưa": phần sau là câu khác
+        if look < 0:
+            break
+    if not who:
+        return handed
+    if topic[1] > 0 or gap[1] > 0 or (kind == "name" and not _known_name(who)):
+        return none
+    first = end = _work_end(low, turn, p + j, min(n, p + j + WORK_REACH))
+    heads = [p] + ([q for q in range(max(0, p - 5), p - 1)] if p > 1 and low[p - 1] in GAP_WORDS else [])   # "giàn giáo mặt sau thì | đội an toàn ..."
+    maybe = False
+    for _ in range(4):
+        for q in heads:
+            sure = _spoken_assignment(" ".join(words[q:end]), participants)
+            if sure[0] and q + sure[2] == p + j:
+                if sure[3]:
+                    return p, p + j, end, "give"
+                maybe = maybe or (end == first and (sure[4][1] > 0 or p == 0 or turn[p] >= 10))
+        end = _trim_end(low, turn, p + j, end, 0)
+        if end < 0:
+            break
+    return (p, p + j, first, "maybe") if maybe else none
+
+
+def _called_last(words: list[str], low: list[str], turn: list[int], p: int, participants: list[str]) -> tuple[int, int]:
+    """Ở p là tên người được gọi sau lời nhờ: "| in lại nhãn cho tôi nhé | nhung | chậm nhất thứ hai": (việc bắt đầu, hết lời giao việc);
+    không phải thì (-1, -1)."""
+    n = len(low)
+    i, honor = p, -1
+    if low[p] in ASSIGN_HONORIFICS and p + 1 < n and match_at(low, p, _ASSIGN_ROLES) == 0:
+        i, honor = p + 1, p
+    size, _, kind = _spoken_name(low, low, i, honor, participants, True)
+    if size == 0 or kind in ("guess", "all"):
+        return -1, -1
+    called = i + size
+    if called < n and low[called] == "ơi":
+        called += 1
+    last = _past_due(low, called, min(n, called + WORK_REACH))
+    if last == called < n and (low[called] in NAME_GOES_ON or _verb_follows(low, _skip_fillers(low, called)[0])):
+        if not (low[called] in ("hôm", "bữa") and called + 2 < n and low[called + 2] in _SPEAKERS):
+            return -1, -1   # "... nhé | anh tuấn nói đúng đấy"; còn "... nhé cô yến | hôm qua tôi có ghé" thì cô yến là người được gọi
+    best, value = -1, -1000
+    for q in range(max(0, p - WORK_REACH // 2), p - 2):
+        if q > 0 and ((low[q - 1] + " " + low[q]) in PAIRS or any(q >= k and match_at(low, q - k, _ASSIGN_ROLES) > k for k in (1, 2))):
+            continue   # "phòng | họp", "nhà cung | cấp"
+        if q > 1 and low[q - 1] in _DOERS and not (low[q - 2] == "mọi" or low[q - 2] in ASSIGN_SOFT or low[q - 2] in TURN_END or low[q - 2] in ASSIGN_FAVOR or low[q - 2] in TURN_BEFORE_CALL):
+            continue   # "mình | bắt đầu nha bác sĩ", "người | tham gia": có chủ ngữ thì không phải câu nhờ
+        if q > 0 and (low[q - 1] in GIVEN_NAMES or match_at(low, q - 1, _ORG_UNITS) > 0):
+            continue   # "bé nhi | xin nghỉ nha bác sĩ", "bên | vận chuyển"
+        # chỉ xét từ đứng trước có hay kết thúc câu không: câu nhờ mở đầu bằng động từ
+        prev = low[q - 1] if q > 0 else ""
+        score = 40 if q == 0 else 25 if prev in ASSIGN_LEADS else end_score(prev) + TURN_END.get(prev, 0) + (20 if prev in TURN_END else 0)
+        if low[q] in ASSIGN_MOTION and match_at(low, q, _ASSIGN_VERBS) == 0:
+            score -= 10   # "để tính sau đi | hỏi thủ kho", "xe lớn vào không được | xếp lịch"
+        if "thì" in low[q:p]:
+            score -= 30   # "xem thì thấy cũng ổn | làm việc với bên vận chuyển"
+        j, told = _skip_fillers(low, q)
+        if score > value and (j == q or told) and _verb_follows(low, j):
+            _, _, _, sure, _, gap = _spoken_assignment(" ".join(words[q:last]), participants)
+            if sure and gap[1] > 0 and q + gap[0] == p:
+                best, value = q, score
+    return (best, last) if best >= 0 else (-1, -1)
+
+
+def _offered_at(words: list[str], low: list[str], turn: list[int], p: int) -> tuple[int, int]:
+    """Ở p người nói tự nhận việc ("| để tôi gọi thợ", "| thì tui ráng làm"): (chỗ việc bắt đầu, hết lời nhận việc); không thì (-1, -1)."""
+    n = len(low)
+    end = min(n, p + WORK_LOOK)
+    at = -1
+    for _ in range(3):
+        at = _self_assignment(" ".join(words[p:end]))[0]
+        if at >= 0:
+            break
+        end = _trim_end(low, turn, p + 1, end, 8)
+        if end < 0:
+            break
+    if any(low[i] in ("để", "thì") for i in range(p + 1, p + at)):
+        return -1, -1   # "ghế | thì anh tâm chở qua còn khăn bàn để em lo": lời nhận việc ở chỗ "để" phía sau
+    if at < 0:
+        first = match_at(low, p + 1, _ASSIGN_FIRST) if 0 < p < n - 2 and low[p] == "để" else 0
+        take = match_at(low, p + 1 + first, _ASSIGN_HANDOVER) if first > 0 and p + 1 + first < n else 0
+        stop = p + 1 + first + take
+        if take > 0 and (stop >= n or low[stop] in ASSIGN_SOFT or low[stop] == "cho" or turn[stop] >= 10):
+            return p + 1 + first, stop   # "| ruộng dưới để tui lo": phần nêu việc đứng trước
+        return -1, -1
+    longer = _work_end(low, turn, p + at, min(n, p + at + WORK_REACH))
+    return p + at, longer if _self_assignment(" ".join(words[p:longer]))[0] == at else min(end, longer)
+
+
+def _settled_at(low: list[str], turn: list[int], p: int) -> tuple[int, int]:
+    """Ở p có lời chốt việc: (bắt đầu, hết lời chốt); không thì (-1, -1). "| thôi chủ nhật này không tăng ca nữa", "| giá thì nhất trí xe máy
+    năm nghìn", "| từ số sau bỏ mục đấy luôn nhé mọi người tán thành cả rồi"."""
+    n = len(low)
+    size = match_at(low, p, _SETTLE_OPEN)
+    if size > 0 and p + size < n:
+        after = p + size
+        firm = (size > 1 or low[after] in _SETTLE_FIRM or match_at(low, after, _SETTLE_SUBJECTS) > 0
+                or match_at(low, after, _SETTLE_MARKS) > 0 or _due_at(low, after) > 0)
+        if p == 0 or turn[p] >= (0 if firm else 18):
+            end = _agreed_end(low, _work_end(low, turn, min(n - 1, after + 3), min(n, p + WORK_REACH), True), n)
+            if _settles(" ".join(low[p:end])):
+                start = p
+                if p > 3 and turn[p] < TURN_BREAK and find_phrase(low[p:end], _DECISION_PLAIN) >= 0:
+                    # "| trung thu năm nay làm ở sảnh thôi không thuê sân khấu nữa các bác nhất trí rồi nhé": "thôi" thuộc câu trước
+                    for q in range(max(0, p - 12), p - 3):
+                        if q == 0 or (turn[q] >= 0 and (start == p or turn[q] >= turn[start]) and start != 0):
+                            start = q
+                return start, end
+    size = match_at(low, p, _DECISION_PLAIN)
+    if size == 0 or _negated(low, p, 3) or _denied(low, p + size) or _preceded(low, p, 1, PENDING_NEAR) or _preceded(low, p, 3, PENDING_FAR):
+        return -1, -1
+    for i in range(max(0, p - 10), p):
+        if match_at(low, i, _DECISION_PAST) > 0:
+            return -1, -1   # "hồi năm kia cũng thống nhất tăng rồi có ai chịu nộp đâu": chuyện kể lại
+    start, end = _cue_start(low, turn, p, size)
+    return start, end or _work_end(low, turn, min(n - 1, p + size + 2), min(n, p + WORK_REACH), True)
+
+
+def _work_marks(words: list[str], low: list[str], turn: list[int], participants: list[str]) -> list[tuple[int, int, int, str]]:
+    """Các chỗ trong lượt nói có người được giao việc ("give", "maybe"), người nói tự nhận việc ("offer") hay lời chốt ("settle"):
+    (vị trí, chỗ việc bắt đầu, hết ở đâu, loại)."""
+    n = len(low)
+    heads = {_name_parts(name)[0] for name in participants if _name_parts(name)}
+    marks: list[tuple[int, int, int, str]] = []
+    p = 0
+    while p < n:
+        before = low[p - 1] if p > 0 else ""
+        person = (low[p] in ASSIGN_HONORIFICS or low[p] in GIVEN_NAMES or low[p] in BARE_NAMES or low[p] in heads
+                  or match_at(low, p, _ORG_UNITS) > 0 or match_at(low, p, _ASSIGN_ROLES) > 0 or match_at(low, p, _ASSIGN_EVERYONE) > 0)
+        if _only_adverb(low, p) or (before in PLACE_BEFORE and (match_at(low, p, _ORG_UNITS) > 0 or match_at(low, p, _ASSIGN_ROLES) > 0)):
+            person = False
+        asked = match_at(low, p, _ASSIGN_REQUEST) > 0 and not (low[p] in ASSIGN_TELL and p + 1 < n and (low[p] + " " + low[p + 1]) in PAIRS)
+        if asked and low[p] in ASSIGN_TELL:
+            asked = not (before in ASSIGN_HONORIFICS or before in GIVEN_NAMES or before in HONOR_NAMES or before in _SPEAKERS or before in _THIRD_PERSON)
+        elif asked and low[p] == "để":   # "gửi sớm để lan kiểm tra" là mục đích; "bài mở bán thì để ngân viết" là giao việc
+            asked = match_at(low, p + 1, _ASSIGN_FIRST) == 0 and (before in GAP_WORDS or turn[p] >= 15)
+        if before and ((before + " " + low[p]) in PAIRS or before in ASSIGN_HONORIFICS
+                       or (before in TURN_NOT_START and not (before == "theo" and p > 1 and low[p - 2] in ASSIGN_MOTION))):
+            person = asked = False
+        if person and (before in ASSIGN_NOT_BEFORE and before not in ("để", "nhờ", "cả") and not (before == "khi" and p > 1 and low[p - 2] == "mọi")
+                       or _takes_person(low, p)):
+            person = False
+        past = any(p >= size and match_at(low, p - size, _ASSIGN_PAST) == size for size in (2, 3, 4))   # "bữa hổm | ông bảy bán được"
+        if (person or asked) and not past:
+            mark = _given_at(words, low, turn, p, participants)
+            if mark[0] >= 0:
+                marks.append(mark)
+                p = mark[1] + 1 if mark[1] > mark[0] else mark[2]
+                continue
+        if person and p >= 3 and (before in ASSIGN_SOFT or before in ("đi", "ạ") or before in _ASKERS or before in ASSIGN_FAVOR):
+            # gọi tên ở cuối, việc nằm trước tên: "| in lại nhãn cho tôi nhé nhung"
+            best, last = _called_last(words, low, turn, p, participants)
+            if best >= 0:
+                marks.append((best, best, last, "give"))
+                p = max(p + 1, last)
+                continue
+        first = match_at(low, p, _ASSIGN_FIRST)
+        usual = low[p] == "thì" and any(p >= size and match_at(low, p - size, _ASSIGN_HABIT) == size for size in (1, 2, 3))   # "bình thường | thì mình nộp báo cáo"
+        if not usual and (low[p] == "để" or low[p] == "thì" or (first > 0 and (match_at(low, p + first, _ASSIGN_TAKE) > 0 or (before in ("vậy", "thế") and _verb_follows(low, p + first))))):
+            at, end = _offered_at(words, low, turn, p)
+            if at >= 0:
+                marks.append((p, at, end, "offer"))
+                p = at + 1
+                continue
+        start, end = _settled_at(low, turn, p)
+        if start >= 0:
+            marks.append((start, p, end, "settle"))
+        p += 1
+    return marks
+
+
+def _work_start(words: list[str], low: list[str], turn: list[int], mark: tuple[int, int, int, str], begin: int, participants: list[str]) -> int:
+    """Lời giao việc bắt đầu từ đâu: lùi về đầu phần nêu việc ("| poster thì my vẽ"), đầu lời dẫn ("| vậy tối nay tổ bảo vệ dán").
+    Không có chỗ bắt đầu hợp lý thì -1."""
+    p, at, end, kind = mark
+    stop = min(end, at + 6)
+    best = p
+    value = -1000 if p > 0 and low[p - 1] in GAP_WORDS else 40 if p == 0 else turn[p]
+    for q in range(p - 1, max(begin + 1 if begin > 0 else 0, p - TOPIC_WORDS - 4) - 1, -1):   # việc trước còn giữ ít nhất động từ của nó
+        size = _due_at(low, q)
+        if size > 0 and q + size < p:
+            break   # hạn của câu trước, phần nêu việc không có hạn ở trong
+        if size > 0 and begin > 0 and turn[q] < TURN_BREAK and not any(_due_at(low, i) > 0 for i in range(begin, q)):
+            break   # "tổ một trực nhật sáng thứ hai | tổ hai trực nhật sáng thứ ba": mốc này là hạn của việc trước
+        part = " ".join(words[q:stop])
+        if kind != "offer":
+            who, _, j, _, topic, _ = _spoken_assignment(part, participants)
+            ok = who != ""
+        else:
+            j, topic = _self_assignment(part)
+            ok = True
+        lead = _skip_leads(low[q:stop])[0]
+        if not ok or j != at - q or (topic[1] == 0 and lead != p - q) or (topic[1] > 0 and topic[1] <= p - q and "ơi" in low[p:min(at, p + 5)]):
+            continue
+        if low[q] in ASSIGN_AND and q > begin:
+            continue   # "ghế | với đèn dây thì đội hậu cần lo"
+        score = 40 if q == 0 else turn[q]   # đầu lượt nói
+        if topic[1] > 0:
+            head = q + topic[0]
+            if match_at(low, head, _TOPIC_HEADS) > 0:
+                # "đèn | dây thì đội hậu cần lo": "dây" nằm trong cụm "ghế với đèn dây", không phải đầu phần nêu việc
+                score += -20 if head > begin and match_at(low, head - 1, _TOPIC_HEADS) > 0 else 50 if low[head] in TOPIC_MAIN_HEADS else 35
+            elif low[head] in STOPWORDS:
+                score -= 25
+            score -= 2 * max(0, p - head - 6)
+            if low[q] == "còn" and head == q + 1 and q > 0 and low[q - 1] not in _BEFORE_STILL:
+                score += 40   # "| còn khăn bàn để em lo cho"
+            if low[head] in _CONDITIONS:
+                score += 65   # "| nếu khách không trả lời thì chị lan gọi lại"
+            elif any(low[k] in CLAUSE_MARKS for k in range(head + 1, q + topic[1])):
+                score -= 45   # "hợp đồng mình không ký tiếp với bên ấy nữa | nhờ anh long ..."
+            elif any(low[k] in CLAUSE_SOFT_MARKS for k in range(head + 1, q + topic[1])):
+                score -= 20   # "máy lạnh kêu to quá | phần in ấn thì nga ..."; còn "bài phỏng vấn dài quá | để anh cắt bớt"
+        elif (p > 1 and _due_at(low, p - 2) == 2) or (p > 2 and _due_at(low, p - 3) == 3):
+            score += 20   # "| tối nay tổ bảo vệ dán giúp": mốc thời gian đứng ngay trước tên
+        if score >= value:
+            best, value = q, score
+    return best if value > -1000 else -1
+
+
+def _turn_spans(words: list[str], low: list[str], turn: list[int], marks: list[tuple[int, int, int, str]], participants: list[str]) -> list[tuple[int, int]]:
+    """Đặt các lời giao việc rồi tới lời chốt vào lượt nói, không chồng lên nhau; mẩu thừa vài chữ thì gộp vào đoạn bên cạnh."""
+    n = len(words)
+    works = [mark for mark in marks if mark[3] != "settle"]
+    starts = []
+    begin = 0
+    for mark in works:
+        starts.append(mark[0] if mark[0] == mark[1] else _work_start(words, low, turn, mark, begin, participants))
+        begin = mark[1]
+    spans: list[tuple[int, int]] = []
+    begin = 0
+    for k, (_, at, end, _) in enumerate(works):
+        if starts[k] < begin:
+            continue
+        stop = n
+        for later in starts[k + 1:]:
+            if later > at:
+                stop = later
+                break
+        spans.append((starts[k], min(end, stop)))
+        begin = spans[-1][1]
+    for start, at, end, kind in marks:
+        if kind != "settle" or any(a <= at < b for a, b in spans):
+            continue
+        for a, b in spans:
+            if b <= at:
+                start = max(start, b)
+            elif a > at:
+                end = min(end, a)
+        if end - start >= 5:
+            spans.append((start, end))
+            spans.sort()
+    out: list[tuple[int, int]] = []
+    begin = 0
+    for k, (start, end) in enumerate(spans):
+        stop = spans[k + 1][0] if k + 1 < len(spans) else n
+        if 0 < start - begin < WORK_LEFT and ((begin == 0 and turn[start] < TURN_BREAK) or _skip_leads(low[begin:start + 3])[0] >= start - begin):
+            start = begin   # "dạ | anh tuấn gửi": mẩu thừa thì để nguyên trong câu
+        if 0 < stop - end < WORK_LEFT and turn[end] < TURN_BREAK:
+            end = stop      # mẩu thừa vài chữ; còn "... hôm nay | ừ đúng rồi" là câu khác
+        out.append((start, end))
+        begin = end
+    return out
+
+
+def _work_spans(turns: list[str], participants: list[str]) -> list[list[tuple[int, int]]]:
+    """Với từng lượt nói: các đoạn là lời giao việc, để khi cắt câu không cắt ngang và không dính với câu khác. Bộ nhận dạng không
+    cho dấu câu và hay dính vài lượt nói vào một dòng; cắt theo độ dài thì mất hạn chót, mất việc."""
+    found = []
+    assigned = total = 0
+    for turn in turns:
+        words = ws_words(turn)
+        total += len(words)
+        low = [strip_punct(w).lower() for w in words]
+        scores: list[int] = []
+        marks: list[tuple[int, int, int, str]] = []
+        if len(words) >= 4 and not any(w[-1:] in (",", ";", ":") for w in words[:-1]):
+            scores = _turn_scores(words, low)
+            marks = _work_marks(words, low, scores, participants)
+        assigned += sum(1 for mark in marks if mark[3] == "give")
+        found.append((words, low, scores, marks))
+    size = max(len(turns), total // 12)   # chừng này câu, kể cả khi cả bản ghi là một dòng dài không dấu câu
+    meeting = assigned >= 2 and assigned * 25 >= size
+    out = []
+    for words, low, scores, marks in found:
+        # bài nói dài thì "chị hiên sẽ đăng đáp án", "cô thường đón đường đi" chỉ là lời kể
+        kept = marks if meeting else [mark for mark in marks if mark[3] == "give"] if size < TALK_SENTENCES else []
+        out.append(_turn_spans(words, low, scores, kept, participants) if kept and len(words) >= 10 else [])
+    return out
 
 
 def locate_owner(sentence: str, participants: list[str]) -> tuple[str, str, bool]:
@@ -1097,6 +1710,11 @@ def _negated(words: list[str], pos: int, reach: int) -> bool:
     return _close_by(words, pos, reach, NEGATIONS)
 
 
+def _denied(words: list[str], pos: int) -> bool:
+    """"đồng ý | đâu nhé", "có chốt | đâu"; còn "đâu vào đấy" thì không phải phủ định."""
+    return pos < len(words) and words[pos] == "đâu" and not (pos + 1 < len(words) and words[pos + 1].split(" ")[0] == "vào")
+
+
 def _nobody(words: list[str], pos: int) -> bool:
     """"chưa có ai <làm>", "không ai <làm>": chưa có người nhận việc."""
     if pos < 2 or words[pos - 1] != "ai":
@@ -1142,7 +1760,10 @@ def _asks_for_work(text: str) -> bool:
     return find_phrase(low, _EMBEDDED_QUESTIONS) > 0
 
 
-def _settle_verb(low: list[str], i: int) -> bool:
+def _settle_verb(low: list[str], i: int, ours: bool = False) -> bool:
+    """ours: trước đó đã có "mình", "lớp ta": "thôi mình | lắp luôn hai cái đi"."""
+    if ours and match_at(low, i, _ASSIGN_VERBS) > 0 and match_at(low, i, _ASSIGN_SELF_TALK) == 0 and low[i] not in ("họp", "tiếp", "bàn", "nghe", "bắt"):
+        return True
     return low[i] in SETTLE_VERBS or (low[i] == "đi" and i + 1 < len(low) and low[i + 1] in ("bằng", "xe", "tàu", "theo"))
 
 
@@ -1180,7 +1801,7 @@ def _settles(text: str) -> bool:
                 break
             if _settle_verb(low, i):
                 return True
-    if at >= n or not _settle_verb(low, at):
+    if at >= n or not _settle_verb(low, at, enough and size > 0):
         return False
     if enough or since or last in ASSIGN_SOFT or last in ("đi", "luôn", "thôi", "vậy"):
         return True
@@ -1198,13 +1819,17 @@ def _preceded(words: list[str], pos: int, reach: int, markers: set[str]) -> bool
 
 
 def _is_decision(sentence: Sentence) -> bool:
-    if sentence.question or sentence.greeting or sentence.ntok < 5:
+    if sentence.question or sentence.greeting:
         return False
     words = sentence.words
     n = len(words)
+    if sentence.ntok < 5:   # câu cụt "đồng ý anh"; còn "Thống nhất giảm giá 10%." thì đủ ý
+        size = match_at(words, 0, _DECISION)
+        if not (sentence.has_number and 0 < size < n) or words[size].split(" ")[0] in ASSIGN_HONORIFICS:
+            return False
     for i in range(n):
         size = match_at(words, i, _DECISION)
-        if size == 0 or _negated(words, i, 2):
+        if size == 0 or _negated(words, i, 2) or _denied(words, i + size):
             continue
         # "cần giám đốc phê duyệt", "sẽ quyết định sau": việc còn treo, chưa phải quyết định
         if _preceded(words, i, 1, PENDING_NEAR) or _preceded(words, i, 3, PENDING_FAR):
@@ -1310,7 +1935,7 @@ def classify(sentences: list[Sentence], participants: list[str]) -> set[str]:
         s.parts = []
         if s.greeting or s.ntok < 4 or (s.question and not _asks_for_work(s.text)):
             continue
-        who, who_kind, at, who_sure, _, _ = _spoken_assignment(s.text, participants)
+        who, who_kind, at, who_sure, _, called = _spoken_assignment(s.text, participants)
         if s.question:
             if not who_sure:
                 continue
@@ -1322,8 +1947,10 @@ def classify(sentences: list[Sentence], participants: list[str]) -> set[str]:
                 who = pieces[0][1]
                 who_kind = _spoken_assignment(pieces[0][0], participants)[1]
                 who_sure = True
-        if who_sure and not pieces and s.decision and find_phrase(bare_words(s.text), _DECISION_PLAIN) >= at:
-            s.decision = False   # "chị hiền gọi khách chốt số phòng": việc được giao, không phải quyết định
+        if who_sure and not pieces and s.decision:
+            plain = find_phrase(bare_words(s.text), _DECISION_PLAIN)
+            if plain >= at or (plain < 0 and called[1] > 0):
+                s.decision = False   # "chị hiền gọi khách chốt số phòng", "vậy đặt phòng họp trước thứ sáu nhé hà": việc được giao, không phải quyết định
         if who_sure:
             assigned += 1
             known.add(_name_parts(who)[-1])
@@ -1477,7 +2104,10 @@ def _cut_favor(low: list[str], start: int, end: int, least: int = 2) -> int:
         elif last in _ASKERS and (low[end - 2] in ASSIGN_FAVOR or low[end - 2] in ASSIGN_SOFT):
             end -= 2   # "giùm chị", "nha chị"
         else:
-            break
+            size = next((k for k in (3, 2, 1) if end - k - 1 > start and low[end - k - 1] in ASSIGN_FAVOR and match_at(low, end - k, _FAVOR_PEOPLE) == k), 0)
+            if size == 0:
+                break
+            end -= size + 1   # "giúp nhà trường"
     return end
 
 
@@ -1497,9 +2127,29 @@ def _join_topic(topic: list[str], body: list[str], due: str) -> str:
     if head[0] in TASK_LEADS and len(head) > 2:
         topic = topic[1:]
     size = match_at(low, 0, _ASSIGN_HANDOVER) if low else 0
+    if size > 0 and len(low) == size + 1 and low[size] == "cho":
+        size += 1   # "khăn bàn để em | lo cho"
     if size == len(low) or (len(low) == 1 and low[0] in ("làm", "xử", "nhận")) or low == ["xử", "lý"]:
         return " ".join(topic)
     return " ".join(topic) + ": " + " ".join(body)
+
+
+def _cut_due(low: list[str], start: int, end: int, due: list[str]) -> int:
+    """Bỏ hạn chót ở cuối đầu việc low[start:end] (hạn đã có cột riêng), kèm lời dẫn: "... quà tặng nhé hạn là", "... chậm nhất vào"."""
+    size = len(due)
+    if size == 0 or end - size <= start or low[end - size:end] != due or low[end - size - 1] in _DUE_IS_OBJECT:
+        return end
+    end -= size
+    while end - 1 > start + 1:
+        if end - 2 > start + 1 and low[end - 2] == "hạn" and low[end - 1] in ("chót", "cuối"):
+            end -= 2
+        elif (low[end - 1] in DUE_PREPOSITIONS or low[end - 1] in DUE_TAIL) and (low[end - 2] + " " + low[end - 1]) not in COMPOUNDS \
+                and not (low[end - 1] in ("trước", "sau") and low[end - 2] in BACK_HEADS) \
+                and not (low[end - 1] in ("trễ", "muộn", "chậm") and low[end] != "nhất"):
+            end -= 1   # trừ "phía sau", "cửa trước", "giao trễ"
+        else:
+            break
+    return end
 
 
 def make_task(sentence: str, owner: str, due: str) -> str:
@@ -1557,27 +2207,11 @@ def make_task(sentence: str, owner: str, due: str) -> str:
     else:
         stop = min(n, max(start + 2, stop))
     end = _cut_favor(low, start, stop)
-    if due:
-        parts = [p for p in [strip_punct(w).lower() for w in ws_words(due)] if p]
-        size = len(parts)
-        if spoken and low[start:end] == parts:
-            end = start   # "phần in ấn giao cho bình trước thứ sáu": sau tên chỉ có hạn
-        elif size > 0 and end - size > start and low[end - size - 1] not in _DUE_IS_OBJECT:
-            ok = True
-            for k in range(size):
-                if low[end - size + k] != parts[k]:
-                    ok = False
-                    break
-            if ok:
-                end -= size
-                # đuôi câu còn lại sau khi bỏ hạn: "... quà tặng nhé hạn là", "... chậm nhất vào", "... hạn chót là"
-                while end - 1 > start + 1:
-                    if end - 2 > start + 1 and low[end - 2] == "hạn" and low[end - 1] in ("chót", "cuối"):
-                        end -= 2
-                    elif (low[end - 1] in DUE_PREPOSITIONS or low[end - 1] in DUE_TAIL) and (low[end - 2] + " " + low[end - 1]) not in COMPOUNDS:
-                        end -= 1
-                    else:
-                        break
+    dated = [p for p in [strip_punct(w).lower() for w in ws_words(due)] if p]
+    if dated and spoken and low[start:end] == dated:
+        end = start   # "phần in ấn giao cho bình trước thứ sáu": sau tên chỉ có hạn
+    else:
+        end = _cut_due(low, start, end, dated)
     if spoken:
         for size in range(len(owner_parts) if gap[1] == 0 else 0, 0, -1):   # gọi lại tên ở cuối: "anh lành tập huấn giùm tui nghen | anh lành"
             before = end - size - 1
@@ -1589,7 +2223,8 @@ def make_task(sentence: str, owner: str, due: str) -> str:
         end = _cut_favor(low, start, end, least)
         body = words[start:end]
         if gap[1] > 0:   # "in lại nhãn cho tôi nhé | nhung |": bỏ chỗ gọi tên
-            body = words[start:_cut_favor(low, start, min(gap[0], end), least)] + (words[gap[1]:end] if gap[1] < end else [])
+            first = _cut_due(low, start, _cut_favor(low, start, min(gap[0], end), least), dated)
+            body = words[start:first] + (words[gap[1]:end] if gap[1] < end else [])
         joined = _join_topic(topic, body, due)
         if joined:
             return truncate(capitalize_first(strip_terminal(joined)), ITEM_CHARS)
@@ -2028,7 +2663,7 @@ def _firm_decision(sentence: Sentence) -> bool:
     n = len(words)
     for i in range(n):
         size = match_at(words, i, _DECISION)
-        if size == 0 or _negated(words, i, 2):
+        if size == 0 or _negated(words, i, 2) or _denied(words, i + size):
             continue
         if i > 0 and words[i - 1] in _NOUN_BEFORE:
             continue
@@ -2154,7 +2789,7 @@ def title_for(transcript: str, language: str = "vi") -> str:
     """Tiêu đề gợi ý cho một bản ghi chưa đặt tên."""
     transcript = nfc(transcript)
     lang = resolve_language(language, transcript)
-    sentences = analyze_sentences(transcript)
+    sentences = analyze_sentences(transcript, lambda turns: _work_spans(turns, []))
     names = classify(sentences, [])
     return suggest_title(pick_keywords(keyphrase_stats(sentences), "", lang, 3, names), sentences, names)
 
@@ -2166,7 +2801,7 @@ def analyze_heuristic(transcript: str, title: str = "", participants: list[str] 
     title = normalize_ws(title or "")
     lang = resolve_language(language, transcript)
     labels = LABELS[lang]
-    sentences = analyze_sentences(transcript)
+    sentences = analyze_sentences(transcript, lambda turns: _work_spans(turns, participants))
     names = classify(sentences, participants)
     stats = keyphrase_stats(sentences)
     keywords = pick_keywords(stats, title, lang, 10, names)

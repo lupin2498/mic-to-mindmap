@@ -14,6 +14,7 @@ function run(c) {
     case 'keywords': return engine.extractKeywords(c.text, c.limit, c.language);
     case 'sentences': return engine.splitSentences(c.text);
     case 'gaps': return engine.splitSentencesWithGaps(c.text);
+    case 'spans': return engine.workSpans(c.turns, c.participants || []);
     case 'join': return engine.joinUtterances(c.items, c.glue);
     case 'digits': return engine.digitsForWords(c.text);
     case 'name': return engine.announcedName(c.text);

@@ -517,6 +517,11 @@ def clause_scores(words: list[str]) -> list[int]:
     return _clause_scores(words, [strip_punct(w).lower() for w in words])
 
 
+def end_score(word: str) -> int:
+    """Từ này hay kết thúc mệnh đề (dương) hay không (âm), theo bảng điểm tiếng Việt."""
+    return _CLAUSE[0][0].get(word, 0)
+
+
 def edge_scores(bare: list[str]) -> int:
     """Câu có trọn vẹn không: từ đầu có hay mở mệnh đề, từ cuối có hay kết mệnh đề (âm nhiều là câu bị cắt cụt)."""
     n = len(bare)
@@ -805,8 +810,26 @@ def _mend(raws: list[tuple[str, int]], low: list[list[str]], bonds: set[str]) ->
     return out
 
 
-def split_sentences_with_gaps(text: str, max_tokens: int = CLAUSE_WORDS) -> list[tuple[str, int]]:
-    """Các câu của bản ghi, mỗi câu kèm chỗ ngăn trước nó (0, 1, 2 như split_with_gaps)."""
+def _split_turn(turn: str, spans: list[tuple[int, int]], max_tokens: int, bonds: set[str]) -> list[str]:
+    """Tách một lượt nói; các đoạn trong spans (lời giao việc) giữ nguyên vẹn, phần còn lại tách như thường."""
+    if not spans:
+        return split_long(turn, max_tokens, bonds)
+    words = ws_words(turn)
+    parts: list[str] = []
+    begin = 0
+    for start, end in spans:
+        if start > begin:
+            parts.extend(split_long(" ".join(words[begin:start]), max_tokens, bonds))
+        parts.append(" ".join(words[start:end]))
+        begin = end
+    if begin < len(words):
+        parts.extend(split_long(" ".join(words[begin:]), max_tokens, bonds))
+    return parts
+
+
+def split_sentences_with_gaps(text: str, max_tokens: int = CLAUSE_WORDS, find_spans=None) -> list[tuple[str, int]]:
+    """Các câu của bản ghi, mỗi câu kèm chỗ ngăn trước nó (0, 1, 2 như split_with_gaps). find_spans(các lượt nói) trả các đoạn
+    không được cắt ngang trong từng lượt nói: [(từ vị trí nào, tới vị trí nào)]."""
     pieces: list[tuple[str, int]] = []
     carry = ""
     carry_gap = 0
@@ -832,8 +855,9 @@ def split_sentences_with_gaps(text: str, max_tokens: int = CLAUSE_WORDS) -> list
                 raw = " ".join(words[:at]) + "."
         pieces.append((raw, gap))
     sentences: list[tuple[str, int]] = []
-    for raw, gap in pieces:
-        for part in split_long(raw, max_tokens, bonds):
+    spans = find_spans([raw for raw, _ in pieces]) if find_spans else [[] for _ in pieces]
+    for (raw, gap), kept in zip(pieces, spans):
+        for part in _split_turn(raw, kept, max_tokens, bonds):
             if part:
                 sentences.append((part, gap))
                 gap = 0
@@ -873,8 +897,8 @@ class Sentence:
         self.repeat = False
 
 
-def analyze_sentences(text: str) -> list[Sentence]:
-    sentences = [Sentence(i, s, gap) for i, (s, gap) in enumerate(split_sentences_with_gaps(nfc(text)))]
+def analyze_sentences(text: str, find_spans=None) -> list[Sentence]:
+    sentences = [Sentence(i, s, gap) for i, (s, gap) in enumerate(split_sentences_with_gaps(nfc(text), CLAUSE_WORDS, find_spans))]
     # câu lặp lại nguyên văn (người nói nhắc lại, transcript bị dán hai lần): chỉ tính lần đầu
     seen: set[str] = set()
     for sentence in sentences:

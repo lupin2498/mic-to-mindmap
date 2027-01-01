@@ -117,6 +117,35 @@ def test_pwa_build_is_standalone_offline_and_relative(node, tmp_path):
                              .replace("http://www.w3.org/2000/svg", "")), name
 
 
+def test_pwa_build_only_drops_comment_lines(node, tmp_path):
+    """Bản phát hành bỏ các dòng chú thích cho nhẹ: phần còn lại phải y nguyên từng dòng mã, và mã của onnxruntime thì không đụng tới."""
+    out = build_pwa(node, tmp_path / "pwa")
+    ours = [name for name in files_of(STATIC) if name.endswith(".js") and not name.startswith("asr/ort/")]
+    assert {"engine.js", "app.js", "asr/asr.js"} <= set(ours)
+    for name in ours:
+        built = iter((out / name).read_text(encoding="utf-8").split("\n"))
+        expected, inside = next(built), False
+        for line in (STATIC / name).read_text(encoding="utf-8").split("\n"):
+            text = line.strip()
+            if inside or text.startswith(("//", "/*")):
+                inside = (inside or text.startswith("/*")) and not text.endswith("*/")
+                continue
+            assert line == expected, f"{name}: {line}"
+            expected = next(built, None)
+        assert expected is None and not inside, name
+        subprocess.run([node, "--check", str(out / name)], check=True, capture_output=True)
+    for name in files_of(STATIC):
+        if name.startswith("asr/ort/"):
+            assert (out / name).read_bytes() == (STATIC / name).read_bytes(), name
+    # dòng giống chú thích nằm trong chuỗi nhiều dòng, hay có mã sau dấu đóng: dừng lại chứ không dựng ra bản hỏng
+    for k, broken in enumerate(("const page = `\n// giữ nguyên\n`;\n", "/* ghi chú\n   hết */ run();\n", "/* quên đóng\nrun();\n")):
+        copy = tmp_path / f"static-{k}"
+        shutil.copytree(STATIC, copy)
+        (copy / "local.js").write_text(broken, encoding="utf-8")
+        with pytest.raises(subprocess.CalledProcessError):
+            build_pwa(node, tmp_path / f"broken-{k}", static=copy)
+
+
 def test_docs_folder_matches_a_fresh_build(node, tmp_path):
     """docs/ là thứ GitHub Pages phục vụ: sửa app/static mà quên dựng lại thì người dùng cài phải bản cũ."""
     fresh = files_of(build_pwa(node, tmp_path / "fresh"))

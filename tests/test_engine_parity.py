@@ -15,6 +15,7 @@ from test_fuzz import PIECES
 
 from app.engine_data import DATA, load_engine_data
 from app.heuristic import (
+    _work_spans,
     analyze_heuristic,
     classify,
     clean_sentence,
@@ -345,6 +346,14 @@ def _cases() -> list[dict]:
         cases.append({"fn": "task", "text": sentence, "owner": find_owner(sentence, []), "due": find_due(sentence)})
     for k in range(0, len(handed), 8):
         cases.append({"fn": "analyze", "text": "\n".join(handed[k:k + 8]), "title": "", "participants": [], "language": "vi"})
+    # vài lượt nói dính vào một dòng, không dấu câu, như bộ nhận dạng hay cho ra
+    mixed = random.Random(SEED + 6)
+    turns = _spoken_lines() + handed[:200] + MEETING.replace(".", "").replace(",", "").lower().split("\n")
+    for _ in range(260):
+        lines = [" ".join(mixed.choice(turns) for _ in range(mixed.randint(1, 4))) for _ in range(mixed.randint(1, 5))]
+        participants = mixed.choice([[], [], ["Chi", "anh Tuấn", "Lan"]])
+        cases.append({"fn": "spans", "turns": lines, "participants": participants})
+        cases.append({"fn": "analyze", "text": "\n".join(lines), "title": "", "participants": participants, "language": "vi"})
     cases.append({"fn": "analyze", "text": long_text * 3, "title": "Họp dài", "participants": ["Tuấn", "Hà"], "language": "vi"})
     cases.append({"fn": "analyze", "text": long_text.replace(".", "").replace(",", "").lower(), "title": "", "participants": [],
                   "language": "auto"})
@@ -404,6 +413,8 @@ def _python(case: dict):
         return split_sentences(case["text"])
     if fn == "gaps":
         return split_sentences_with_gaps(case["text"])
+    if fn == "spans":
+        return _work_spans(case["turns"], case["participants"])
     if fn == "join":
         return join_utterances(case["items"], case["glue"])
     if fn == "digits":

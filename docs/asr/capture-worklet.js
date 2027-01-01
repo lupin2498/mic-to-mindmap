@@ -1,4 +1,3 @@
-/* Lấy âm thanh thô từ micro cho bộ nhận dạng chạy trên máy: trộn về một kênh rồi gửi từng khúc cho trang (asr.js). */
 class M2MCapture extends AudioWorkletProcessor {
   constructor() {
     super();

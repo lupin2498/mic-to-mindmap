@@ -1,10 +1,3 @@
-/* Chế độ ĐỘC LẬP: toàn bộ dữ liệu và xử lý nằm ngay trên máy này, không cần máy chủ, không cần AI.
-
-   - Lưu trữ: IndexedDB của trình duyệt/ứng dụng (cuộc họp, âm thanh, thuật ngữ, đánh giá, nhật ký).
-   - Xử lý: bộ máy engine.js (tóm tắt, việc cần làm, sơ đồ tư duy), sửa thuật ngữ đã học, tìm lại trong các bản ghi cũ.
-
-   Lớp này trả lời đúng các đường API mà giao diện vẫn gọi tới máy chủ (/api/meetings, /api/glossary, ...) với cùng
-   hình dạng dữ liệu, nên app.js không cần biết mình đang nói chuyện với máy chủ hay với chính thiết bị. */
 (function (root) {
   'use strict';
   const engine = root.M2MEngine;
@@ -38,8 +31,6 @@
     return typeof value === 'string' ? engine.nfc(value) : '';
   }
 
-  // ------------------------------------------------------------- kho dữ liệu
-  /* Kho trong bộ nhớ: dùng khi trình duyệt không cho IndexedDB (chế độ riêng tư, bị tắt). Dữ liệu mất khi đóng trang. */
   function memoryStore() {
     const tables = {};
     const counters = {};
@@ -79,7 +70,6 @@
           };
           request.onsuccess = () => {
             const db = request.result;
-            // tab khác nâng cấp cấu trúc: nhả kết nối để không chặn, lần gọi sau sẽ mở lại
             db.onversionchange = () => { db.close(); opening = null; };
             db.onclose = () => { opening = null; };
             resolve(db);
@@ -91,8 +81,6 @@
       }
       return opening;
     }
-    /* iPhone cắt kết nối tới kho dữ liệu khi ứng dụng nằm nền lâu; từ đó kết nối cũ chỉ còn báo lỗi, tới khi tải lại
-       trang. Mở lại rồi làm lại đúng một lần: giao dịch bị cắt ngang thì chưa ghi gì. */
     const cut = (error) => !!error && (error.name === 'InvalidStateError' || error.name === 'UnknownError');
     function link(work) {
       return open().then(work).catch((error) => {
@@ -101,7 +89,6 @@
         return open().then(work);
       });
     }
-    // Trình duyệt báo máy hết chỗ bằng tiếng Anh ("The current transaction exceeded its quota limitations."): nói rõ phải làm gì
     function storeError(error, fallback) {
       if (!error || error.name !== 'QuotaExceededError') return error || new Error(fallback);
       const full = new Error('Máy đã hết chỗ trống nên chưa lưu được. Hãy xóa bớt ảnh, video trong máy hoặc các cuộc họp cũ rồi thử lại.');
@@ -129,7 +116,6 @@
         return key;
       }),
       del: (store, key) => run(store, 'readwrite', (s) => s.delete(key)),
-      // ghi đè một bản ghi chỉ khi nó còn đó, kiểm và ghi trong cùng một giao dịch; trả về false nếu nó đã bị xóa
       replace: (store, value) => link((db) => new Promise((resolve, reject) => {
         let found = false;
         const tx = db.transaction(store, 'readwrite');
@@ -152,19 +138,15 @@
       try { usable = !!root.indexedDB && typeof root.indexedDB.open === 'function'; } catch (_) { usable = false; }
       store = usable ? idbStore() : memoryStore();
       if (usable) {
-        // xin trình duyệt đừng tự dọn dữ liệu của ứng dụng khi máy thiếu dung lượng
         try { if (root.navigator.storage && root.navigator.storage.persist) root.navigator.storage.persist().catch(() => {}); } catch (_) { /* không bắt buộc */ }
       }
     }
     return store;
   }
-  /* Gọi kho. Trình duyệt không cho mở IndexedDB (chế độ riêng tư, bị tắt) thì chuyển sang kho trong bộ nhớ để ứng dụng
-     vẫn chạy; lỗi của một thao tác cụ thể (hết dung lượng...) thì báo ra cho người dùng. */
   function io(op) {
     const current = db();
     if (current.kind !== 'indexeddb') return op(current);
     return current.ready().then(() => { worked = true; return op(current); }, (error) => {
-      // đang dùng kho thật mà mở lại chưa được: báo lỗi để người dùng thử lại, đừng lặng lẽ đổi sang kho trống
       if (worked) throw error;
       if (store === current) store = memoryStore();
       return op(store);
@@ -192,7 +174,6 @@
     }
   }
 
-  // ----------------------------------------------------------------- cuộc họp
   function publicMeeting(m, includeText) {
     const out = {
       id: m.id, title: m.title, participants: m.participants || [], language: m.language, status: m.status,
@@ -216,8 +197,6 @@
     if (!m) throw apiError(404, 'Không tìm thấy cuộc họp');
     return m;
   }
-  /* Ghi lại một cuộc họp đã có. Cuộc họp bị xóa trong lúc đang lưu âm thanh, đang tóm tắt hay đang sửa thì báo 404 như
-     máy chủ, không ghi lại (ghi lại là cuộc họp đã xóa sống lại). */
   async function saveMeeting(m) {
     m.updated_at = nowIso();
     if (!(await replace('meetings', m))) throw apiError(404, 'Không tìm thấy cuộc họp');
@@ -268,7 +247,6 @@
     return null;
   }
   const MAX_COPIED_AUDIO = 50 * 1024 * 1024;
-  /* Tab riêng tư của Safari không cho cất Blob vào kho, chỉ nhận dữ liệu thô. File quá lớn thì thôi, kẻo hết bộ nhớ. */
   async function putAudio(id, blob) {
     const mime = blob.type || 'audio/webm';
     try {
@@ -309,7 +287,6 @@
     return blob ? URL.createObjectURL(blob) : '';
   }
 
-  // ---------------------------------------------------------------- thuật ngữ
   const TOKEN_RE = /[\p{L}\p{N}]+(?:[-'][\p{L}\p{N}]+)*|[^\p{L}\p{N}_\s]/gu;
   const WORDY_RE = /\p{L}/u;
   const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
@@ -352,7 +329,6 @@
     await del('glossary', key);
     return null;
   }
-  /* Thay mọi chỗ "dạng sai" (nguyên từ, không phân biệt hoa thường) bằng từ đúng. Trả về [văn bản, số chỗ đã sửa]. */
   function replaceWhole(haystack, variant, term) {
     const low = haystack.toLowerCase();
     const needle = variant.toLowerCase();
@@ -392,7 +368,6 @@
     }
     return [transcript, applied];
   }
-  /* So hai dãy từ (thuật toán Myers), trả về các đoạn bị thay: [[a1, a2, b1, b2], ...]. null nếu khác nhau quá nhiều. */
   function replacedSpans(a, b) {
     const n = a.length, m = b.length;
     const max = Math.min(n + m, 1500);
@@ -411,7 +386,6 @@
       }
     }
     if (found < 0) return null;
-    // lần ngược để lấy các bước xóa/chèn
     const steps = [];
     let x = n, y = m;
     for (let d = found; d > 0; d--) {
@@ -426,7 +400,6 @@
       x = prevX; y = prevY;
     }
     steps.reverse();
-    // gom các bước liền nhau thành một đoạn thay thế
     const spans = [];
     let current = null;
     for (const step of steps) {
@@ -446,7 +419,6 @@
     while (end > start && !/[\p{L}\p{N}_]/u.test(tokens[end - 1])) end--;
     return tokens.slice(start, end);
   }
-  /* So transcript trước/sau khi người dùng sửa, ghi nhận các cặp "nhận sai -> đúng" (tên riêng, thuật ngữ). */
   async function learnFromEdit(original, edited) {
     const a = original.match(TOKEN_RE) || [];
     const b = edited.match(TOKEN_RE) || [];
@@ -475,7 +447,6 @@
     return learned;
   }
 
-  // --------------------------------------------------------- phong cách đã học
   const DEFAULT_STYLE = { edits: 0, avg_summary_items: null, avg_words_per_item: null, avg_mindmap_nodes: null,
     avg_branches: null, keeps_decisions: null, keeps_action_items: null, ratings: [] };
   function ema(old, value) {
@@ -484,7 +455,6 @@
   async function getStyle() {
     return Object.assign({}, DEFAULT_STYLE, await getPref('style', {}));
   }
-  /* Số ý chính và số nhánh người dùng hay giữ, đưa cho bộ máy để các lần sau tóm tắt đúng cỡ đó. */
   function styleNumbers(style) {
     if (Number(style.edits || 0) < 2) return null;
     const out = {};
@@ -538,7 +508,6 @@
     return { rating, learned: false };
   }
 
-  // ------------------------------------------------------------------ xử lý
   function chunkText(transcript) {
     const chunks = [];
     let current = '';
@@ -549,7 +518,6 @@
     if (current.trim()) chunks.push(current.trim());
     return chunks;
   }
-  /* Sửa thuật ngữ -> tóm tắt -> vẽ sơ đồ tư duy, tất cả ngay trên máy. */
   async function processMeeting(id) {
     const m = await meetingOr404(id);
     let transcript = (m.transcript || '').trim();
@@ -637,7 +605,6 @@
     const m = await meetingOr404(id);
     const original = m.analysis || {};
     const edited = Object.assign({}, original);
-    // bản người dùng tự sửa: chỉ làm sạch, không cắt theo giới hạn của bản tự động
     if (body.summary !== undefined && body.summary !== null) edited.summary = strList(body.summary, 500, 2000);
     if (body.decisions !== undefined && body.decisions !== null) edited.decisions = strList(body.decisions, 500, 2000);
     if (body.keywords !== undefined && body.keywords !== null) edited.keywords = strList(body.keywords, 500, 200);
@@ -655,7 +622,6 @@
     return result;
   }
 
-  // ----------------------------------------------------- tìm lại trong bản ghi cũ
   function vector(source) {
     const tokens = engine.tokenize(source).filter((t) => !engine.STOPWORDS.has(t) && engine.cpLen(t) > 1);
     const counts = new Map();
@@ -755,7 +721,6 @@
     return events.slice(0, Math.max(1, Math.min(limit || 50, 500)));
   }
   async function health() {
-    // đọc thử một lần: nếu trình duyệt không cho mở IndexedDB thì lúc này kho đã chuyển sang bộ nhớ tạm
     await get('prefs', 'style').catch(() => {});
     return {
       version: root.M2M_VERSION || '', standalone: true, storage: db().kind,
@@ -771,7 +736,6 @@
     return engine.meetingMarkdown(meeting);
   }
 
-  // --------------------------------------------------------------- định tuyến
   async function request(method, url, body, isForm) {
     const [path, queryString] = String(url).split('?');
     const query = new URLSearchParams(queryString || '');
@@ -802,7 +766,6 @@
   }
 
   root.M2MLocal = {
-    /* Trả về bản sao sâu để nơi gọi sửa đối tượng cũng không đụng tới dữ liệu đang lưu. */
     request: (method, url, body, isForm) => request(method, url, body, isForm).then(clone),
     audioUrl, exportMarkdown,
     storageKind: () => db().kind,

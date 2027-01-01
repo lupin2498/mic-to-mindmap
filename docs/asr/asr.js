@@ -1,22 +1,9 @@
-/* Nhận dạng giọng nói CHẠY NGAY TRÊN MÁY trong trình duyệt: không dùng dịch vụ của Apple/Google, không gửi âm thanh đi
-   đâu, sau lần tải đầu thì không cần mạng. Dành cho nơi dịch vụ có sẵn không dùng được, trước hết là iPhone: Safari
-   không cho ứng dụng cài ở màn hình chính dùng nhận dạng giọng nói, và không trình duyệt nào trên iPhone nhận dạng được
-   từ file ghi âm.
-
-   File này là mặt tiền cho speech.js; việc nặng nằm trong Web Worker (asr-worker.js).
-     M2MAsr.supported(lang)                 máy và ngôn ngữ này dùng được không
-     M2MAsr.status()                        {downloaded, bytes, phase: 'idle'|'download'|'start'|'ready'|'error', loaded, total}
-     M2MAsr.onStatus(fn)                    báo khi trạng thái đổi
-     M2MAsr.prepare()                       tải (nếu chưa có) và nạp mô hình
-     M2MAsr.createLive(opts)                phiên nghe micro, cùng giao diện với các phiên trong speech.js
-     M2MAsr.transcribeFile(file, opts)      chuyển file ghi âm có sẵn thành văn bản */
 (function (root) {
   'use strict';
   const doc = root.document;
   const BASE = doc && doc.currentScript && doc.currentScript.src ? new URL('./', doc.currentScript.src).href : '';
   const IDLE_MS = 3 * 60 * 1000;           // không dùng tới sau chừng này thì trả lại bộ nhớ của mô hình
   const FILE_BUFFER_SECONDS = 150;         // giải mã file đi trước phần đã nhận dạng nhiều nhất chừng này
-  // micro cho bộ nhận dạng: để nguyên tiếng, bộ khử vọng của điện thoại làm mất tiếng người ngồi xa
   const MICROPHONE = { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } };
 
   let worker = null;
@@ -27,9 +14,7 @@
   const state = { downloaded: null, bytes: 0, language: 'vi', phase: 'idle', loaded: 0, total: 0, error: null };
   let waiters = [];                        // đang chờ prepare()
 
-  // ----------------------------------------------------------------- máy dùng được không
   let capable = null;
-  /* Cần WebAssembly có SIMD và luồng (Safari 16.4, Chrome 91 trở lên) cùng Web Worker. */
   function deviceCapable() {
     if (capable !== null) return capable;
     capable = false;
@@ -46,7 +31,6 @@
     return deviceCapable() && String(lang || state.language).toLowerCase().indexOf(state.language) === 0;
   }
 
-  // ------------------------------------------------------------------------- worker
   function notify() {
     for (const fn of listeners) { try { fn(status()); } catch (err) { if (root.console) root.console.error(err); } }
   }
@@ -74,7 +58,6 @@
     worker.postMessage(message, transfer || []);
     if (!jobs.size) idleTimer = setTimeout(release, IDLE_MS);
   }
-  /* Worker chết (hết bộ nhớ, tệp hỏng): báo cho mọi việc đang chờ, lần sau dựng worker mới. */
   function crash(error) {
     stopWorker();
     state.phase = 'error';
@@ -148,7 +131,6 @@
       post({ type: 'prepare' });
     });
   }
-  /* Mở một việc nhận dạng. done: promise kết thúc khi mọi âm thanh đã gửi được nhận dạng xong. */
   function openJob(kind, handlers) {
     const id = nextId++;
     const job = Object.assign({ onFinal() {}, onPartial() {}, onProgress() {} }, handlers);
@@ -160,21 +142,16 @@
       audio(samples, rate) { post({ type: 'audio', id, samples, rate }, [samples.buffer]); },
       pause() { post({ type: 'pause', id }); },
       end() { post({ type: 'end', id }); },
-      /* Có hiệu lực ngay, không chờ worker làm xong việc đang dở. */
       cancel() {
         if (!jobs.has(id)) return;
         post({ type: 'cancel', id });
         finish(id);
         job.reject(codedError('cancelled'));
-        // đang tải mô hình chỉ để làm việc này: thôi tải luôn (khúc đã tải vẫn được giữ, lần sau tải tiếp)
         if (state.phase === 'download') release();
       },
     };
   }
 
-  // -------------------------------------------------------------------- nghe micro
-  /* opts: {stream (bỏ trống thì tự mở micro), onPartial, onFinal, onState, onError}. Âm thanh được giữ lại từ lúc bấm
-     ghi: mô hình còn đang tải thì chữ hiện ra muộn hơn chứ không mất. stop() xong khi phần đã nói được nhận dạng hết. */
   function createLive(options) {
     const opts = options || {};
     const call = (fn, ...args) => { if (typeof fn === 'function') fn(...args); };
@@ -205,7 +182,6 @@
       ctx.onstatechange = wake;
       if (doc) doc.addEventListener('visibilitychange', wake);
     }
-    /* iPhone ngắt âm thanh khi có cuộc gọi hoặc ứng dụng bị ẩn: quay lại là chạy tiếp. */
     function wake() {
       if (closed || !ctx || ctx.state === 'running' || ctx.state === 'closed') return;
       if (!doc || doc.visibilityState !== 'hidden') ctx.resume().catch(() => {});
@@ -282,7 +258,6 @@
         job.end();
         return done;
       },
-      /* Bỏ phần chưa nhận dạng xong. */
       cancel() {
         active = false;
         unlisten();
@@ -293,7 +268,6 @@
     };
   }
 
-  // ------------------------------------------------------------- file ghi âm có sẵn
   function transcribeFile(file, options) {
     const opts = options || {};
     const call = (fn, ...args) => { if (typeof fn === 'function') fn(...args); };
@@ -327,7 +301,6 @@
         if (cancelled) throw codedError('cancelled');
         if (failure) throw failure;
         duration = Math.max(duration, audio.duration || 0);
-        // chia nhỏ để worker xen được lệnh hủy và báo tiến độ đều
         const step = 10 * rate;
         for (let at = 0; at < samples.length; at += step) job.audio(samples.slice(at, at + step), rate);
         sent += samples.length / rate;

@@ -47,8 +47,40 @@ function listFiles(dir, prefix = '') {
   return out;
 }
 
+/* Bỏ các dòng chú thích (chiếm khoảng một phần tám dung lượng tải lần đầu). Chỉ bỏ chú thích đứng riêng trên dòng của nó; chú thích
+   sau mã giữ nguyên. Dòng nằm giữa một chuỗi `...` nhiều dòng thì không phải chú thích: thà dừng lại còn hơn dựng ra bản hỏng. */
+function withoutComments(code, name) {
+  const kept = [];
+  let block = false;
+  let ticks = 0;
+  for (const line of code.split('\n')) {
+    const text = line.trim();
+    if (block) {
+      block = !text.endsWith('*/');
+      if (!block || !text.includes('*/')) continue;
+      throw new Error(`${name}: có mã đứng sau dấu đóng chú thích: ${text}`);
+    }
+    if (text.startsWith('//') || text.startsWith('/*')) {
+      if (ticks % 2) throw new Error(`${name}: dòng giống chú thích nằm trong chuỗi nhiều dòng: ${text}`);
+      if (text.startsWith('//')) continue;
+      block = !text.endsWith('*/');
+      if (!block || !text.includes('*/')) continue;
+      throw new Error(`${name}: có mã đứng sau dấu đóng chú thích: ${text}`);
+    }
+    ticks += (line.match(/`/g) || []).length;
+    kept.push(line);
+  }
+  if (block) throw new Error(`${name}: chú thích không có dấu đóng`);
+  return kept.join('\n');
+}
+
 fs.rmSync(OUT, { recursive: true, force: true });
 copyDir(SRC, OUT);
+for (const name of PWA ? listFiles(OUT) : []) {   // ứng dụng Capacitor đã có sẵn tệp trong máy, khỏi bớt
+  if (!name.endsWith('.js') || name.startsWith('asr/ort/')) continue;   // onnxruntime là mã của người khác: giữ nguyên cả lời ghi bản quyền
+  const file = path.join(OUT, name);
+  fs.writeFileSync(file, withoutComments(fs.readFileSync(file, 'utf8'), name));
+}
 
 // index.html: đường dẫn tương đối + cờ chạy độc lập
 const indexPath = path.join(OUT, 'index.html');

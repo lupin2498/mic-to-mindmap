@@ -1,30 +1,3 @@
-/* Nhận dạng giọng nói TRỰC TIẾP trên thiết bị, không cần Whisper hay máy chủ AI.
-
-   Ba nguồn, cùng một giao diện:
-   - "native": plugin M2MSpeech của ứng dụng di động (Android: SpeechRecognizer, iOS: SFSpeechRecognizer);
-   - "web":    Web Speech API của trình duyệt (Chrome, Edge, Safari);
-   - "local":  bộ nhận dạng chạy ngay trong trang (asr/asr.js, chỉ có ở bản cài PWA). iPhone luôn dùng nguồn này vì
-               Safari không cho ứng dụng ở màn hình chính dùng Web Speech; máy khác chuyển sang nó khi Web Speech lỗi.
-
-   Dịch vụ của thiết bị tự ngắt sau mỗi quãng im lặng hoặc sau khoảng một phút, nên phiên ở đây tự chạy lại cho tới khi
-   người dùng dừng: với người dùng đó là một lần ghi liên tục.
-
-   Dùng:
-     const session = M2MSpeech.create({ lang: 'vi-VN', onPartial, onFinal, onState, onError, onLevel });
-     await session.start();  ...  await session.pause(); await session.resume();  ...  await session.stop();
-   onPartial(text): phần đang nói dở (thay thế phần dở trước đó). onFinal(text, gap): một câu/đoạn đã chốt; gap là số giây
-   người nói nghỉ ngay trước nó, 0 nếu không biết (engine.joinUtterances dựa vào đó để tách ý).
-   onError({code, message, fatal}): fatal = phiên đã dừng hẳn.
-
-   Nhận dạng từ FILE GHI ÂM CÓ SẴN (cũng không cần máy chủ):
-     const info = await M2MSpeech.fileSupport();     // {provider: 'native' | 'web' | null, realtime}
-     const job = M2MSpeech.transcribeFile(file, { lang, provider: info.provider, onPartial, onFinal, onProgress });
-     const { text } = await job.promise;             // job.cancel() để hủy; lỗi có err.code và err.partialText
-   - "native": app chuyển file sang plugin M2MSpeech (từng khúc base64), plugin giải mã rồi đưa cho bộ nhận dạng của
-     máy (Android 13+: SpeechRecognizer đọc âm thanh từ file; iOS: SFSpeechRecognizer theo từng đoạn dưới một phút);
-   - "web": Chrome/Edge 133+ nhận dạng từ một MediaStreamTrack: trang phát file trong im lặng qua Web Audio và đưa
-     luồng đó cho Web Speech API, nên mất đúng bằng thời lượng file;
-   - "local": giải mã file từng khúc rồi nhận dạng ngay trong trang (iPhone, Chrome trên Android). */
 (function (root) {
   'use strict';
 
@@ -35,7 +8,6 @@
 
   const MESSAGES = {
     permission: 'Chưa được cấp quyền micro hoặc quyền nhận dạng giọng nói. Hãy cấp quyền trong phần cài đặt rồi thử lại.',
-    // Android: ứng dụng đã có quyền nhưng chính dịch vụ nhận dạng của máy (thường là ứng dụng Google) thì chưa
     'service-permission': 'Dịch vụ nhận dạng giọng nói của máy chưa được cấp quyền micro. Mở Cài đặt → Ứng dụng → Google → Quyền → Micro, chọn cho phép rồi thử lại.',
     network: 'Dịch vụ nhận dạng giọng nói của thiết bị không kết nối được. Kiểm tra mạng (hoặc tải gói nhận dạng ngoại tuyến cho ngôn ngữ này trong cài đặt của máy) rồi thử lại.',
     language: 'Thiết bị chưa hỗ trợ nhận dạng ngôn ngữ đã chọn. Hãy cài gói ngôn ngữ trong cài đặt của máy hoặc đổi ngôn ngữ.',
@@ -43,10 +15,8 @@
     unavailable: 'Thiết bị hoặc trình duyệt này không có dịch vụ nhận dạng giọng nói.',
     background: 'Nhận dạng giọng nói tạm dừng vì ứng dụng không còn ở phía trước.',
     unknown: 'Nhận dạng giọng nói gặp lỗi và đã dừng.',
-    // nhận dạng từ file ghi âm có sẵn
     unsupported: 'Máy này chưa chuyển được file ghi âm thành văn bản: bộ nhận dạng giọng nói của máy không nhận âm thanh từ file. Hãy ghi trực tiếp bằng nút ghi âm hoặc dùng máy chủ có Whisper.',
     format: 'Không đọc được file âm thanh này. Hãy dùng file m4a, mp3, wav, aac hoặc ogg.',
-    // bộ nhận dạng chạy ngay trong trang
     'model-download': 'Chưa tải được bộ nhận dạng giọng nói (chỉ lần đầu mới cần tải). Kiểm tra mạng rồi thử lại.',
     'model-start': 'Không khởi động được bộ nhận dạng giọng nói trên máy này. Hãy đóng bớt ứng dụng khác rồi thử lại.',
     cancelled: 'Đã hủy nhận dạng file.',
@@ -74,7 +44,6 @@
     return root.SpeechRecognition || root.webkitSpeechRecognition || null;
   }
 
-  /* Bộ nhận dạng chạy ngay trong trang, nếu bản này có và dùng được cho ngôn ngữ đó. */
   function localAsr(lang) {
     const asr = root.M2MAsr;
     return asr && !nativePlugin() && asr.supported(lang || 'vi-VN') ? asr : null;
@@ -84,9 +53,6 @@
     return !!localAsr(lang) && (!webCtor() || isIOS() || webBroken);
   }
 
-  /* Nguồn nhận dạng dùng được trên máy này cho ngôn ngữ `lang` (bỏ trống: tiếng Việt).
-     recordAudio: có thể vừa nhận dạng vừa ghi file âm thanh hay không (điện thoại chỉ cho một bên dùng micro; bộ nhận
-     dạng trong trang nghe từ chính luồng đang ghi nên không vướng). */
   function support(lang) {
     if (nativePlugin()) return { provider: 'native', recordAudio: false, label: 'thiết bị' };
     if (preferLocal(lang)) return { provider: 'local', recordAudio: true, label: 'máy này' };
@@ -94,7 +60,6 @@
     return { provider: null, recordAudio: true, label: '' };
   }
 
-  /* 'vi' -> 'vi-VN', 'en' -> 'en-US'; "tự nhận dạng" thì theo ngôn ngữ của máy nếu là Việt/Anh, còn lại dùng tiếng Việt. */
   function langTag(language) {
     const lang = String(language || '').toLowerCase();
     if (lang.indexOf('vi') === 0) return 'vi-VN';
@@ -105,7 +70,6 @@
     return 'vi-VN';
   }
 
-  /* Một đoạn vừa nhận dạng -> một câu của transcript: viết hoa chữ đầu, thêm dấu chấm nếu chưa có dấu kết câu. */
   function formatUtterance(text) {
     let out = String(text || '').replace(/\s+/g, ' ').trim();
     if (!out) return '';
@@ -134,8 +98,6 @@
   function call(fn, ...args) {
     if (typeof fn === 'function') { try { fn(...args); } catch (err) { if (root.console) root.console.error(err); } }
   }
-  /* Dịch vụ của thiết bị không báo mốc thời gian khi nghe trực tiếp, nên quãng nghỉ trước mỗi câu được ước lượng theo lúc chữ
-     hiện ra: từ lần cuối câu trước còn ra thêm chữ tới lúc câu sau bắt đầu ra chữ. clock(): giây hiện tại. */
   function pauseMeter(clock) {
     let shown = '';            // phần đang nói dở
     let changed = null;        // lần cuối nó đổi
@@ -148,7 +110,6 @@
         shown = text;
         changed = now;
       },
-      /* Câu vừa được chốt: quãng nghỉ trước nó, 0 nếu không biết. */
       final() {
         const before = shown ? gap : 0;
         if (!shown) changed = null;      // chỉ có kết quả cuối, không có phần nói dở: không biết câu kết thúc lúc nào
@@ -160,10 +121,8 @@
   }
   const wallClock = () => Date.now() / 1000;
 
-  // ------------------------------------------------------------ Web Speech API
   function createWeb(opts) {
     const SR = webCtor();
-    // Chrome trên Android lặp lại kết quả khi bật continuous: ở đó nhận từng câu rồi tự chạy lại
     const continuous = !isAndroid();
     let rec = null;          // bộ nhận dạng đang chạy
     let active = false;      // người dùng muốn phiên tiếp tục chạy
@@ -303,7 +262,6 @@
       resume() {
         if (active) return Promise.resolve();
         active = true; fatal = false; quickEnds = 0;
-        // bộ cũ còn đang trả nốt câu cuối sau khi tạm dừng: để nó dừng hẳn rồi onend tự mở lượt mới, đừng bỏ câu đó
         if (!rec) startRec();
         return Promise.resolve();
       },
@@ -311,7 +269,6 @@
     };
   }
 
-  // ---------------------------------------------------- plugin của ứng dụng di động
   function createNative(opts) {
     const plugin = nativePlugin();
     let handles = [];
@@ -380,8 +337,6 @@
     };
   }
 
-  // ------------------------------------------------ bộ nhận dạng chạy ngay trong trang
-  /* opts.stream: luồng micro mà trang đang ghi (bỏ trống thì phiên tự mở micro). */
   function createLocal(opts) {
     const session = localAsr(opts.lang).createLive(Object.assign({}, opts, {
       onError: (error) => call(opts.onError, { code: error.code, message: describe(error.code, error.detail), fatal: true }),
@@ -390,8 +345,6 @@
       start: () => session.start().catch((err) => { throw makeError(MESSAGES[err.code] ? err.code : 'unknown', err.message); }),
     });
   }
-  /* Bắt đầu bằng Web Speech; nó lỗi hẳn (bị chặn, mất mạng, thiếu gói ngôn ngữ...) thì nghe tiếp bằng bộ nhận dạng
-     trong trang, người dùng không phải bấm lại. */
   function createWebThenLocal(opts) {
     let current = null, starting = null, wanted = 'on';     // wanted: 'on' | 'paused' | 'off'
     const web = createWeb(Object.assign({}, opts, {
@@ -420,13 +373,11 @@
     };
   }
 
-  /* Tạo một phiên nhận dạng. Ném lỗi (code = 'unavailable') nếu máy không có nguồn nhận dạng nào. */
   function create(options) {
     const opts = Object.assign({ lang: 'vi-VN' }, options || {});
     if (nativePlugin()) {
       const native = createNative(opts);
       if (!webCtor()) return native;
-      // plugin báo không dùng được (máy không có dịch vụ nhận dạng) mà trình duyệt nhúng có Web Speech: thử nguồn đó
       let current = native;
       return {
         get provider() { return current.provider; },
@@ -448,7 +399,6 @@
     throw makeError('unavailable');
   }
 
-  // ------------------------------------------------- nhận dạng từ file ghi âm có sẵn
   function clamp01(value) {
     const v = Number(value);
     return isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
@@ -458,8 +408,6 @@
     return plugin && typeof plugin.fileTranscribe === 'function' ? plugin : null;
   }
   let trackProbe = null;
-  /* Chrome/Edge 133+ nhận dạng được từ một MediaStreamTrack (SpeechRecognition.start(track)). Bản cũ hơn và Safari bỏ
-     qua đối số rồi mở micro, nên phải dò cẩn thận: bản hỗ trợ ném TypeError ngay khi đối số không phải track. */
   function webTrackSupport() {
     if (trackProbe !== null) return trackProbe;
     trackProbe = false;
@@ -484,7 +432,6 @@
     if (localAsr()) return { provider: 'local', label: 'máy này', realtime: false };
     return { provider: null, label: '', realtime: false, reason: reason || '' };
   }
-  /* Máy này chuyển được file ghi âm có sẵn thành văn bản bằng cách nào (không tính Whisper trên máy chủ). */
   function fileSupport() {
     const plugin = nativeFilePlugin();
     if (!plugin) return Promise.resolve(webFileSupport());
@@ -512,12 +459,9 @@
     return error;
   }
 
-  /* Từng từ của một đoạn kèm giây bắt đầu tính từ đầu file. marks: [{at: vị trí trong text, start: giây}] do máy cho. Trả về
-     null nếu mốc không dùng được (máy không cho, hoặc mốc nào cũng như nhau). */
   function timedWords(text, marks) {
     if (!Array.isArray(marks) || !marks.length) return null;
     if (marks.length > 1 && marks[0].start === marks[marks.length - 1].start) return null;
-    // cả đoạn dài chỉ có mốc đầu: không biết nói tới lúc nào, đừng suy ra quãng nghỉ
     if (marks.length === 1 && text.trim().split(/\s+/).length > 3) return null;
     const out = [];
     for (let i = 0; i < marks.length; i++) {
@@ -526,7 +470,6 @@
       const end = i + 1 < marks.length ? Number(marks[i + 1].at) : text.length;
       const next = i + 1 < marks.length ? Number(marks[i + 1].start) : start + 1;
       if (!(at >= 0 && end >= at && start >= 0 && next >= start)) return null;
-      // một mốc có thể gồm vài từ
       const words = text.slice(at, end).split(/\s+/).filter(Boolean);
       const step = Math.min(0.25, (next - start) / Math.max(1, words.length));
       words.forEach((word, k) => out.push({ text: word, start: start + k * step }));
@@ -671,7 +614,6 @@
       r.interimResults = true;
       r.lang = opts.lang;
       try { r.maxAlternatives = 1; } catch (_) { /* thuộc tính không bắt buộc */ }
-      // bộ nhận dạng sẵn sàng mới phát file, để câu đầu không bị mất
       r.onstart = () => { if (rec === r) playAudio(); };
       r.onresult = (event) => {
         if (rec !== r) return;
@@ -711,7 +653,6 @@
         flushPending();
         if (finished) return;
         if (audio.ended) { done(); return; }
-        // dịch vụ tự ngắt giữa chừng: tạm dừng phát, mở lượt nghe mới rồi phát tiếp để không mất câu nào
         try { audio.pause(); } catch (_) { /* đã dừng */ }
         quickEnds = Date.now() - startedAt < 1000 ? quickEnds + 1 : 0;
         if (quickEnds >= MAX_QUICK_ENDS) { fail('unknown', 'dịch vụ tắt ngay sau khi bật'); return; }
@@ -726,8 +667,6 @@
         fail('unsupported', err && err.message);
         return;
       }
-      // phòng khi dịch vụ không báo onstart. Chỉ cho đúng bộ nhận dạng này: nó đã tắt (dịch vụ tự ngắt, đang chờ bật bộ
-      // mới) mà hẹn giờ vẫn cho file phát thì đoạn phát lúc không ai nghe mất trắng khỏi văn bản
       later(() => { if (rec === r) playAudio(); }, 800);
     }
     const promise = new Promise((resolve, reject) => {
@@ -781,7 +720,6 @@
     };
   }
 
-  /* Bộ nhận dạng trong trang đọc file. */
   function transcribeFileLocal(file, opts) {
     const segments = [];
     const job = localAsr().transcribeFile(file, Object.assign({}, opts, {
@@ -793,8 +731,6 @@
       promise: job.promise.catch((err) => { throw fileError(err && err.code, err && err.message, segments); }),
     };
   }
-  /* Trình duyệt không nhận dạng được file ngay từ đầu (mất mạng, dịch vụ bị chặn) thì chuyển sang bộ nhận dạng trong
-     trang. Đã ra được vài câu rồi mới lỗi thì giữ phần đó và báo như thường. */
   function transcribeFileWebThenLocal(file, opts) {
     let current = transcribeFileWeb(file, opts);
     const promise = current.promise.catch((err) => {
@@ -806,10 +742,6 @@
     return { provider: 'web', promise, cancel() { current.cancel(); } };
   }
 
-  /* Chuyển một file ghi âm có sẵn thành văn bản. Trả về {provider, promise, cancel}. options.provider: kết quả của
-     fileSupport() (bỏ trống thì tự chọn). onFinal(text, gap): một đoạn đã chốt; onPartial(text): đoạn đang dở;
-     onProgress({phase: 'download' | 'start' | 'transfer' | 'recognize', value 0..1, current?, duration?}); "download" và
-     "start" là lúc bộ nhận dạng trong trang đang được tải và khởi động. */
   function transcribeFile(file, options) {
     const opts = Object.assign({ lang: 'vi-VN', provider: null }, options || {});
     const provider = opts.provider || (nativeFilePlugin() ? 'native' : webFileSupport().provider);
@@ -819,7 +751,6 @@
     return { provider: null, promise: Promise.reject(fileError('unsupported', '', [])), cancel() {} };
   }
 
-  // ------------------------------------------------------------ giữ màn hình sáng
   let wakeLock = null;
   let wantAwake = false;
   function requestWakeLock() {
@@ -832,10 +763,8 @@
     }).catch(() => { /* trình duyệt từ chối (pin yếu, tab ẩn): bỏ qua */ });
   }
   if (root.document && typeof root.document.addEventListener === 'function') {
-    // khóa màn hình bị nhả khi tab ẩn đi: xin lại khi quay về
     root.document.addEventListener('visibilitychange', () => { if (root.document.visibilityState === 'visible') requestWakeLock(); });
   }
-  /* Giữ màn hình sáng trong lúc ghi (màn hình tắt là micro và nhận dạng giọng nói bị ngắt). */
   function keepAwake(on) {
     wantAwake = !!on;
     const plugin = nativePlugin();

@@ -1,6 +1,3 @@
-/* Sơ đồ tư duy SVG tương tác: bố cục hai phía (điện thoại cầm dọc: một phía, nút gốc ở trên cùng, vừa bề ngang màn
-   hình), kéo/zoom (chuột, một ngón, chụm hai ngón), chọn, sửa chữ, thu gọn nhánh, xuất SVG/PNG.
-   options.readOnly = true: chỉ xem (dùng cho bản xem trước lúc đang nói). */
 (function (global) {
   'use strict';
   const NS = 'http://www.w3.org/2000/svg';
@@ -11,7 +8,6 @@
   const ROOT_FONT = `bold 15px ${FONT_FAMILY}`;
   const PAD_X = 12, PAD_Y = 7, LINE_H = 17, ROOT_LINE_H = 20, MAX_W = 220, ROOT_MAX_W = 260;
   const LEVEL_GAP = 64, V_GAP = 10, MAX_LINES = 5;
-  // Điện thoại cầm dọc: nút hẹp hơn, các cấp sát nhau hơn để cả ba cấp vừa bề ngang màn hình mà chữ vẫn đọc được
   const NARROW_MAX_W = 150, NARROW_ROOT_MAX_W = 110, NARROW_LEVEL_GAP = 26, NARROW_MAX_LINES = 7;
 
   const measureCanvas = document.createElement('canvas').getContext('2d');
@@ -19,7 +15,6 @@
     measureCanvas.font = font;
     return measureCanvas.measureText(text).width;
   }
-  /* Link hay mã dài rộng hơn cả nút: cắt thành nhiều khúc, nếu không sơ đồ tràn khỏi màn hình điện thoại. */
   function pieces(word, font, maxWidth, limit) {
     if (word.length < 12 || textWidth(word, font) <= maxWidth) return [word];
     const out = [];
@@ -97,7 +92,6 @@
       this._bindEvents();
     }
 
-    // ------------------------------------------------------------ dữ liệu
     setTree(tree) {
       this._finishEdit(false);
       idSeq = 1;
@@ -115,7 +109,6 @@
       if (typeof this.options.onChange === 'function') this.options.onChange(this.getTree());
     }
 
-    // ------------------------------------------------------------ bố cục
     _size(node) {
       const isRoot = node.depth === 0;
       const maxWidth = this.oneSided ? (isRoot ? NARROW_ROOT_MAX_W : NARROW_MAX_W) : (isRoot ? ROOT_MAX_W : MAX_W);
@@ -131,7 +124,6 @@
       return node.collapsed ? [] : node.children;
     }
     _narrow() {
-      // tính theo cửa sổ, không theo khung: trên máy tính khung sơ đồ nằm trong một cột hẹp nhưng vẫn đủ chỗ cho hai phía
       return window.innerWidth < 600;
     }
     _subtreeHeight(node) {
@@ -151,9 +143,6 @@
       this.nodes = [];
       if (!this.tree) return;
       const root = this.tree;
-      // Màn hình hẹp (điện thoại cầm dọc): dồn mọi nhánh về một phía, nút gốc nằm trên cùng bên trái, các nhánh
-      // xếp dần xuống dưới. Sơ đồ vừa bề ngang màn hình, đọc từ trên xuống và chỉ phải kéo lên xuống.
-      // Chia hai phía thì cả hai bên đều bị cắt.
       this.oneSided = this._narrow();
       this._size(root);
       root.x = -root.w / 2;
@@ -163,8 +152,6 @@
       this.nodes.push(root);
       const sides = { 1: [], '-1': [] };
       const gap = this.oneSided ? NARROW_LEVEL_GAP : LEVEL_GAP;
-      // Hai phía: đọc theo thứ tự người nói, nửa đầu ở bên phải, nửa sau ở bên trái, từ trên xuống. Đang sửa thì nhánh đã có giữ
-      // nguyên phía của nó, nhánh mới thêm vào phía ít nhánh hơn, để sơ đồ không nhảy.
       const half = Math.ceil(root.children.length / 2);
       const fresh = root.children.every((child) => !child.home);
       const count = { 1: 0, '-1': 0 };
@@ -174,7 +161,6 @@
         else if (!child.home) child.home = count[1] < count[-1] ? 1 : -1;
         count[child.home] += 1;
         child.side = this.oneSided ? 1 : child.home;
-        // nhánh đang có giữ nguyên màu khi thêm, xóa nhánh khác; nhánh mới lấy màu chưa ai dùng
         if (!child.color) child.color = PALETTE.find((color) => !used.has(color)) || PALETTE[index % PALETTE.length];
         used.add(child.color);
         sides[child.side].push(child);
@@ -216,12 +202,10 @@
           place(kid, top, kid.color);
           top += kid.sh + V_GAP;
         }
-        // một phía: nút gốc ngang hàng với nhánh đầu tiên thay vì nằm giữa chiều cao (sơ đồ dài thì giữa nằm ngoài màn hình)
         if (this.oneSided) root.y = kids[0].y + kids[0].h / 2 - root.h / 2;
       }
     }
 
-    // ------------------------------------------------------------- vẽ
     render() {
       this.layout();
       this.linkLayer.innerHTML = '';
@@ -263,8 +247,6 @@
       }, g);
       node.lines.forEach((line, i) => {
         const span = el('tspan', { x: PAD_X + (isRoot ? 4 : 0), dy: i === 0 ? 0 : node.lineH }, text);
-        // Giữ dấu cách ở chỗ xuống dòng: không có nó thì chữ đọc ra (trình đọc màn hình, sao chép, tìm trong file SVG
-        // xuất ra) bị dính liền, kiểu "sản phẩmmới". Dòng nào cũng đặt lại x nên dấu cách cuối dòng không hiện ra.
         span.textContent = i < node.lines.length - 1 ? `${line} ` : line;
       });
       if (node.children.length) {
@@ -302,7 +284,6 @@
       return this.tree ? find(this.tree) : null;
     }
 
-    // ----------------------------------------------------------- tương tác
     _applyTransform() {
       this.viewport.setAttribute('transform', `translate(${this.tx}, ${this.ty}) scale(${this.scale})`);
       if (this._editing) this._editing.place();
@@ -322,8 +303,6 @@
       const pad = 30;
       if (!rect.width || !rect.height) return; // khung đang ẩn, sẽ fit lại khi hiện
       if (this.oneSided) {
-        // Điện thoại cầm dọc: thu cho vừa bề ngang (không nhỏ quá mức đọc được), bắt đầu từ nút gốc ở trên cùng;
-        // sơ đồ cao hơn khung thì kéo lên xuống, thấp hơn khung thì đặt giữa
         const edge = 6;
         let fitWidth = (rect.width - edge * 2) / b.w;
         if (!isFinite(fitWidth) || fitWidth <= 0) fitWidth = 1;
@@ -336,13 +315,11 @@
       }
       let scale = Math.min((rect.width - pad * 2) / b.w, (rect.height - pad * 2) / b.h, 1.4);
       if (!isFinite(scale) || scale <= 0) scale = 1;
-      // Máy tính: khung sơ đồ có thể nằm trong một cột hẹp nhưng vẫn phải thấy toàn bộ bản đồ
       const minScale = 0.15;
       this.scale = Math.max(minScale, scale);
       this.tx = rect.width / 2 - (b.x + b.w / 2) * this.scale;
       this.ty = rect.height / 2 - (b.y + b.h / 2) * this.scale;
       if (this.scale === minScale && scale < minScale) {
-        // bản đồ quá lớn so với khung: căn theo nút gốc thay vì căn toàn bộ
         const root = this.nodes[0];
         this.tx = rect.width / 2 - (root.x + root.w / 2) * this.scale;
         this.ty = rect.height / 2 - (root.y + root.h / 2) * this.scale;
@@ -376,8 +353,6 @@
         this._applyTransform();
       });
       window.addEventListener('mouseup', () => {
-        // Chỉ bỏ chọn khi nhấp vào nền. Nhấp vào nút mà vẽ lại ngay ở mouseup thì phần tử bị gỡ khỏi DOM
-        // trước khi trình duyệt phát click/dblclick, khiến chuột không chọn và không sửa được nút.
         if (dragging && !moved && !downOnNode) this.select(null);
         dragging = false; c.classList.remove('dragging');
       });
@@ -394,7 +369,6 @@
       }, { passive: true });
       c.addEventListener('touchmove', (e) => {
         if (e.touches.length === 2 && pinch > 0) {
-          // chụm/xòe hai ngón: phóng to thu nhỏ quanh điểm giữa hai ngón
           e.preventDefault();
           const rect = c.getBoundingClientRect();
           const now = spread(e);
@@ -413,12 +387,8 @@
       }, { passive: false });
       c.addEventListener('touchend', (e) => {
         pinch = 0;
-        // nhấc một trong hai ngón: ngón còn lại tiếp tục kéo từ vị trí hiện tại, không giật về vị trí cũ
         touch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
       });
-      // xoay máy/đổi cỡ cửa sổ: bố cục một phía hay hai phía tùy bề rộng nên phải vẽ lại. Chỉ chiều cao đổi (thanh địa
-      // chỉ ẩn/hiện khi cuộn trang, bàn phím ảo mở lúc đang sửa chữ trong nút) thì giữ nguyên mức phóng to người dùng
-      // đã chọn và ô đang sửa. Đo bề ngang khung nhìn bố cục: innerWidth đổi theo cả lúc trình duyệt di động thu phóng.
       let lastWidth = document.documentElement.clientWidth;
       window.addEventListener('resize', () => {
         const width = document.documentElement.clientWidth;
@@ -438,7 +408,6 @@
       const editor = document.createElement('textarea');
       editor.className = 'mm-editor';
       editor.value = node.title;
-      // ô sửa nằm trên nút của nó, kể cả sau khi xoay máy, phóng to; không thò ra ngoài khung
       const place = () => {
         const width = Math.max(180, node.w * this.scale), height = Math.max(52, node.h * this.scale + 10);
         const inside = (at, size, room) => Math.max(0, Math.min(at, room - size));
@@ -469,8 +438,6 @@
       editor.addEventListener('blur', () => commit(true));
       editor.addEventListener('mousedown', (e) => e.stopPropagation());
     }
-    /* Chốt ô đang gõ trước khi làm việc khác. Không trông vào sự kiện blur: bấm một nút không phải lúc nào cũng làm ô mất tiêu
-       điểm, và Safari không báo blur khi ô bị gỡ khỏi trang. */
     _finishEdit(save) {
       if (this._editing) this._editing.commit(save !== false);
     }
@@ -497,7 +464,6 @@
       return true;
     }
 
-    // ------------------------------------------------------------- xuất
     exportSVG() {
       this._finishEdit();
       const b = this._bounds();
@@ -511,7 +477,6 @@
       svg.querySelectorAll('.selected rect').forEach((r) => { r.setAttribute('stroke', this.selected.color); r.setAttribute('stroke-width', 1.5); });
       const bg = el('rect', { x: b.x - pad, y: b.y - pad, width: b.w + pad * 2, height: b.h + pad * 2, fill: '#ffffff' });
       svg.insertBefore(bg, svg.firstChild);
-      // ký tự điều khiển (chữ dán từ PDF) không được có trong XML: còn một ký tự là cả ảnh không mở được
       return new XMLSerializer().serializeToString(svg).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '');
     }
     exportPNG(scale) {

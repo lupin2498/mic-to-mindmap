@@ -2,8 +2,8 @@
 import pytest
 from spoken import LECTURE, MEETING
 
-from app.heuristic import analyze_heuristic, find_due
-from app.textutil import split_sentences
+from app.heuristic import _work_spans, analyze_heuristic, analyze_sentences, find_due
+from app.textutil import split_sentences, strip_punct
 
 LINES = MEETING.split("\n")
 TASKS = [
@@ -246,3 +246,112 @@ def test_talk_keeps_its_own_offers_out_of_the_task_list():
                       "mình sẽ pha thử một ly cho các bạn xem", "vậy là xong ly cà phê đầu tiên"])
     result = analyze_heuristic(talk)
     assert result["action_items"] == [] and result["decisions"] == []
+
+
+# ---- bộ nhận dạng không cho dấu câu và hay dính vài lượt nói vào một dòng
+@pytest.mark.parametrize("sentence, owner, task, due", [
+    ("nhờ anh tuấn lên danh sách toàn bộ khách hàng cũ ở khu vực phía nam rồi gọi hỏi từng người xem có đặt tiếp không trước ngày mùng năm tháng một nhé",
+     "anh Tuấn", "Lên danh sách toàn bộ khách hàng cũ ở khu vực phía nam rồi gọi hỏi từng người xem có đặt tiếp không", "trước ngày mùng năm tháng một"),
+    ("anh bình kiểm tra lại toàn bộ hệ thống điện ở tầng hai và tầng ba xem chỗ nào cần thay rồi lập danh sách gửi cho tôi trước thứ hai tuần sau nhé",
+     "anh Bình", "Kiểm tra lại toàn bộ hệ thống điện ở tầng hai và tầng ba xem chỗ nào cần thay rồi lập danh sách gửi cho tôi", "trước thứ hai tuần sau"),
+    ("chị hoa soạn lại hợp đồng với bên cung cấp bao bì theo mức giá mới mà hôm qua hai bên đã trao đổi qua điện thoại rồi gửi cho giám đốc ký trước thứ sáu",
+     "chị Hoa", "Soạn lại hợp đồng với bên cung cấp bao bì theo mức giá mới mà hôm qua hai bên đã trao đổi qua điện thoại rồi gửi cho giám đốc ký", "trước thứ sáu"),
+    ("để chuẩn bị cho hội nghị khách hàng tháng tới thì bạn linh liên hệ khách sạn đặt phòng họp cho năm mươi người có máy chiếu và loa trước ngày hai mươi tháng này nhé",
+     "bạn Linh", "Liên hệ khách sạn đặt phòng họp cho năm mươi người có máy chiếu và loa", "trước ngày hai mươi tháng này"),
+])
+def test_long_assignment_keeps_its_deadline(sentence, owner, task, due):
+    # từng bị cắt theo độ dài ngay giữa câu: việc còn một nửa, hạn chót rơi sang câu sau
+    assert _tasks(sentence) == [(owner, task, due)]
+
+
+@pytest.mark.parametrize("line, tasks, decisions", [
+    ("doanh thu tuần này giảm nhẹ nhờ chị thu gọi lại mấy khách quen giùm em nha trời mưa nên ít người ghé", [("chị Thu", "Gọi lại mấy khách quen", "")], []),
+    ("cái cửa kho bị kẹt rồi anh hải kiếm thợ tới sửa trước thứ bảy nhé hôm bữa em kéo muốn gãy tay", [("anh Hải", "Kiếm thợ tới sửa", "trước thứ bảy")], []),
+    ("còn vụ áo đồng phục giao cho chị thảo nhé năm ngoái may hơi chật nên nhiều bạn không mặc", [("chị Thảo", "Vụ áo đồng phục", "")], []),
+    ("gửi lại bảng giá cho khách trước trưa mai nhé phúc dạ em gửi liền", [("Phúc", "Gửi lại bảng giá cho khách", "trước trưa mai")], []),
+    ("hôm qua họp phụ huynh đông lắm phần trang trí lớp thì cô liên lo nhé mấy tờ giấy màu còn trong tủ", [("cô Liên", "Phần trang trí lớp", "")], []),
+    ("à nhắc đội bảo vệ khóa cổng sau lúc mười giờ tối nha dạo này hay mất đồ lắm", [("Đội bảo vệ", "Khóa cổng sau", "lúc mười giờ tối")], []),
+    ("nếu hàng chưa về thì anh khôi gọi hỏi bên kho giúp em nhé hôm trước họ hứa thứ hai có", [("anh Khôi", "Nếu hàng chưa về: gọi hỏi bên kho", "")], []),
+    ("tiền quỹ còn có ba triệu hai bữa liên hoan đợt trước xài hơi lố chị thủy tổng kết lại thu chi rồi dán lên bảng tin nha",
+     [("chị Thủy", "Tổng kết lại thu chi rồi dán lên bảng tin", "")], []),
+    # "phòng y tế" là nơi đến, không phải người nhận việc; "trước ba mươi phút" không phải ngày ba mươi
+    ("bé na sốt từ tối qua nên cô hạnh đưa bé xuống phòng y tế đi rồi gọi cho mẹ bé luôn nha", [("cô Hạnh", "Đưa bé xuống phòng y tế đi rồi gọi cho mẹ bé", "")], []),
+    ("khách hẹn chín giờ mà tới mười giờ xe mới về nên họ bực lắm từ giờ tài xế phải báo trước ba mươi phút nếu trễ nha",
+     [("Tài xế", "Báo trước ba mươi phút nếu trễ", "")], []),
+    # hai lời giao việc, hay một lời giao việc với một lời chốt, trong cùng một dòng
+    ("vậy là đủ người rồi chị lan đặt phòng họp cho thứ sáu nhé còn máy chiếu thì bình mượn bên phòng kỹ thuật trước chiều mai",
+     [("chị Lan", "Đặt phòng họp cho thứ sáu", "thứ sáu"), ("Bình", "Máy chiếu: mượn bên phòng kỹ thuật", "trước chiều mai")], []),
+    ("đợt này lúa bị rầy nhiều quá chú ba đi phun thuốc ruộng trên trước còn ruộng dưới để tui lo",
+     [("chú Ba", "Đi phun thuốc ruộng trên trước", ""), ("", "Ruộng dưới", "")], []),
+    ("mấy cái ghế nhựa thì anh tâm chở qua giùm còn khăn bàn để em lo cho", [("anh Tâm", "Mấy cái ghế nhựa: chở qua", ""), ("", "Khăn bàn", "")], []),
+    ("em thấy giá đó hơi cao thôi mình không thuê bên đó nữa để em hỏi thêm hai chỗ khác", [("", "Hỏi thêm hai chỗ khác", "")],
+     ["Thôi mình không thuê bên đó nữa"]),
+    ("poster thì my vẽ nha gửi bản nháp vô nhóm trước tối chủ nhật dạ vậy giá vé thì thống nhất năm mươi nghìn một người nhé",
+     [("My", "Poster: vẽ nha gửi bản nháp vô nhóm", "trước tối chủ nhật")], ["Giá vé thì thống nhất năm mươi nghìn một người"]),
+])
+def test_several_turns_glued_into_one_line(line, tasks, decisions):
+    found, settled = _around(line)
+    assert sorted(found) == sorted(tasks) and settled == decisions
+
+
+PARTY = ["hôm nay mình họp về buổi liên hoan cuối năm của công ty", "số người đăng ký tới giờ là bốn mươi hai người", "anh tuấn đặt nhà hàng trước thứ năm nhé",
+         "dạ vâng em có quen một chỗ gần công ty", "chị lan thu tiền mỗi người hai trăm nghìn trong tuần này nha", "quà tặng thì bình lo giúp anh",
+         "thôi năm nay mình không thuê ca sĩ nữa", "văn nghệ thì để phòng kinh doanh tập hai tiết mục", "còn ai có ý kiến gì nữa không"]
+
+
+@pytest.mark.parametrize("glue", ["\n", " "])
+def test_whole_meeting_in_one_line_gives_the_same_tasks(glue):
+    result = analyze_heuristic(glue.join(PARTY))
+    assert sorted((i["owner"], i["task"], i["due"]) for i in result["action_items"]) == [
+        ("Bình", "Quà tặng", ""), ("Phòng kinh doanh", "Văn nghệ: tập hai tiết mục", ""), ("anh Tuấn", "Đặt nhà hàng", "trước thứ năm"),
+        ("chị Lan", "Thu tiền mỗi người hai trăm nghìn", "trong tuần này")]
+    assert result["decisions"] == ["Thôi năm nay mình không thuê ca sĩ nữa"]
+
+
+def test_cutting_glued_turns_keeps_every_word():
+    lines = [row[0] for row in test_several_turns_glued_into_one_line.pytestmark[0].args[1]] + PARTY + LINES
+    for size in (1, 2, 3, 5, len(lines)):
+        for start in range(0, len(lines), size):
+            text = " ".join(lines[start:start + size])
+            kept = " ".join(s.text for s in analyze_sentences(text, lambda turns: _work_spans(turns, [])))
+            assert [strip_punct(w) for w in kept.split()] == [strip_punct(w) for w in text.split()]
+
+
+@pytest.mark.parametrize("sentence, decisions", [
+    ("Chốt giảm giá 10%.", ["Chốt giảm giá 10%."]),
+    ("Duyệt chi 20 triệu.", ["Duyệt chi 20 triệu."]),
+    ("Đồng ý anh 2.", []),
+    ("Không chốt giá 200 triệu.", []),
+    ("thu gấp đôi là tôi không đồng ý đâu nhé", []),
+    ("giá đó tôi có đồng ý đâu nhé các bác", []),
+])
+def test_short_or_denied_decisions(sentence, decisions):
+    assert analyze_heuristic(sentence)["decisions"] == decisions
+
+
+@pytest.mark.parametrize("sentence", [
+    "hân với thy tập bài mở màn nghe hay lắm",                       # lời khen
+    "năm nay thầy tâm cho mượn hội trường lớn rồi khỏi tốn tiền thuê",   # kể chuyện đã xong
+    "thương lái trả có mười hai ngàn một ký hà",                     # "thương lái" là người buôn, không phải ai tên Thương
+])
+def test_praise_and_news_are_not_work(sentence):
+    assert _around(sentence) == ([], [])
+
+
+@pytest.mark.parametrize("sentence, due", [
+    ("mai đoàn xuống lúc tám giờ nên phải dọn xong trước bảy rưỡi", "trước bảy rưỡi"),    # mốc "trước" mới là hạn
+    ("họp lúc bảy rưỡi sáng mai nhé", "lúc bảy rưỡi sáng mai"),
+    ("tài xế phải báo trước ba mươi phút nếu trễ nha", ""),
+    ("em gửi họ ký từ thứ năm mà chưa thấy trả lời", ""),
+])
+def test_clock_times_and_counts(sentence, due):
+    assert find_due(sentence) == due
+
+
+def test_story_with_groups_doing_things_has_no_tasks():
+    story = "\n".join(["xin chào các bạn hôm nay mình kể về chuyến đi của trường mình", "sáng hôm đó toàn trường tập trung ở sân từ sáu giờ",
+                       "cô hiệu trưởng dặn cả lớp mang theo nước và mũ", "xe chạy khoảng hai tiếng thì tới nơi", "tổ hai dựng trại còn tổ ba nấu cơm vui lắm",
+                       "chiều thì các bạn nam đá bóng", "tối đến cả trường đốt lửa trại và hát"])
+    for text in (story, story.replace("\n", " ")):
+        result = analyze_heuristic(text)
+        assert result["action_items"] == [] and result["decisions"] == []

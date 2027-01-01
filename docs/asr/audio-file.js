@@ -1,16 +1,3 @@
-/* Đọc file ghi âm có sẵn thành âm thanh thô, TỪNG KHÚC khoảng một phút.
-
-   Trình duyệt chỉ có decodeAudioData: giải mã cả file một lần, một giờ ghi âm chiếm vài trăm MB và làm iPhone tắt trang.
-   Ở đây file được cắt theo đúng ranh giới gói âm thanh rồi mới giải mã từng khúc, nên file dài mấy tiếng cũng chỉ tốn bộ
-   nhớ của một khúc:
-   - m4a/mp4/mov (Ghi âm của iPhone, ứng dụng ghi âm Android, video): đọc bảng gói trong hộp moov (hoặc moof), chép các
-     gói của khúc vào một file mp4 nhỏ có cùng phần mô tả định dạng;
-   - mp3, aac: cắt ở đầu khung;
-   - wav: đọc thẳng, không cần giải mã;
-   - dạng khác (ogg, webm, flac, caf...): giải mã cả file một lần.
-
-   const audio = await M2MAudioFile.open(file);        // {kind, duration (giây, 0 = chưa biết)}
-   for await (const { samples, rate } of audio.chunks()) ...   // samples: Float32Array một kênh */
 (function (root) {
   'use strict';
   const RATE = 16000;
@@ -23,7 +10,6 @@
     return error;
   }
 
-  // -------------------------------------------------------------- đọc file theo khúc
   class Reader {
     constructor(file) {
       this.file = file;
@@ -31,8 +17,6 @@
       this.at = 0;
       this.data = new Uint8Array(0);
     }
-    /* `length` byte từ `offset` (ít hơn nếu hết file). Đọc trước cả cửa sổ để không gọi file.slice cho từng gói nhỏ;
-       exact = chỉ đọc đúng phần cần (video: tiếng nằm rải rác giữa những khối hình lớn). */
     async bytes(offset, length, exact) {
       const end = Math.min(this.size, offset + length);
       if (offset >= end) return new Uint8Array(0);
@@ -49,13 +33,11 @@
   function u64(b, i) { return u32(b, i) * 4294967296 + u32(b, i + 4); }
   function name4(b, i) { return String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]); }
 
-  // ----------------------------------------------------------------- giải mã một khúc
   let decoder = null;
   function decodeContext() {
     if (decoder) return decoder;
     const Offline = root.OfflineAudioContext || root.webkitOfflineAudioContext;
     if (!Offline) throw formatError('trình duyệt không giải mã được âm thanh');
-    // giải mã thẳng về 16 kHz: đúng thứ bộ nhận dạng cần và tốn ít bộ nhớ nhất
     try { decoder = new Offline(1, 1, RATE); } catch (_) { decoder = new Offline(1, 1, 44100); }
     return decoder;
   }
@@ -64,7 +46,6 @@
     return new Promise((resolve, reject) => {
       const fail = (err) => reject(formatError(err && err.message));
       try {
-        // Safari cũ chỉ có dạng gọi lại (callback), bản mới trả thêm promise: nhận cả hai
         const promise = decodeContext().decodeAudioData(buffer, resolve, fail);
         if (promise && typeof promise.then === 'function') promise.then(resolve, fail);
       } catch (err) { fail(err); }
@@ -80,7 +61,6 @@
     }
     return out;
   }
-  /* Khúc giải mã có thêm vài gói đứng trước (bộ giải mã cần chúng để khởi động): chỉ giữ `seconds` giây cuối. */
   function tail(audio, seconds, first) {
     const samples = mono(audio);
     const want = Math.round(seconds * audio.sampleRate);
@@ -88,9 +68,7 @@
     return { samples: samples.slice(samples.length - want), rate: audio.sampleRate };
   }
 
-  // ---------------------------------------------------------------- m4a, mp4, mov
   const MAX_PACKETS_PER_SECOND = 500;   // nhiều hơn là âm thanh thô (mỗi "gói" một mẫu): giải mã cả file
-  /* Các hộp con trong b[from, to): [{type, start, body, end}]. */
   function boxes(b, from, to) {
     const out = [];
     let at = from;
@@ -112,7 +90,6 @@
     }
     return current;
   }
-  /* Bảng gói âm thanh của một track trong moov: sizes, offsets, durations (theo timescale). */
   function readTrack(b, trak) {
     const hdlr = find(b, trak, ['mdia', 'hdlr']);
     if (!hdlr || name4(b, hdlr.body + 8) !== 'soun') return null;
@@ -166,7 +143,6 @@
     }
     return track;
   }
-  /* File chia mảnh (MediaRecorder của Safari ghi kiểu này): gói nằm trong các hộp moof rải khắp file. */
   function readFragment(b, moof, at, track, defaults) {
     for (const traf of boxes(b, moof.body, moof.end).filter((box) => box.type === 'traf')) {
       const tfhd = find(b, traf, ['tfhd']);
@@ -216,7 +192,6 @@
       else if (type === 'moov') {
         const b = (await reader.bytes(at, size)).slice();
         const moov = { body: 8, end: b.length };
-        // iPhone đời mới ghi kèm một track âm thanh không gian (apac) mà trình duyệt không giải mã được: ưu tiên AAC, ALAC
         const rank = (candidate) => { const at = ['mp4a', 'alac'].indexOf(name4(candidate.stsd, 20)); return at < 0 ? 9 : at; };
         for (const box of boxes(b, moov.body, moov.end)) {
           const candidate = box.type === 'trak' ? readTrack(b, box) : null;
@@ -261,7 +236,6 @@
     return concat([be32(body.length + 8), Uint8Array.from(type, (c) => c.charCodeAt(0)), body]);
   }
   const MATRIX = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000];
-  /* File mp4 nhỏ chứa các gói [from, to) của track. */
   function miniMp4(track, from, to, media) {
     const count = to - from;
     const stts = [];
@@ -305,7 +279,6 @@
           const start = Math.max(0, from - PREROLL);
           const parts = [];
           for (let i = start; i < to;) {
-            // các gói nằm liền nhau trong file thì đọc một lần
             let j = i + 1, end = track.offsets[i] + track.sizes[i];
             while (j < to && track.offsets[j] === end) end += track.sizes[j++];
             parts.push((await reader.bytes(track.offsets[i], end - track.offsets[i], true)).slice());
@@ -319,7 +292,6 @@
     };
   }
 
-  // ------------------------------------------------------------------- mp3, aac
   const MP3_RATES = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] };
   const MP3_KBPS = {
     v1l1: [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
@@ -329,7 +301,6 @@
     v2l3: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
   };
   const AAC_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
-  /* Khung mp3 (hoặc aac ADTS) bắt đầu ở b[i]: {size, seconds, tag}; null nếu không phải đầu khung. */
   function mp3Frame(b, i) {
     if (b[i] !== 0xff || (b[i + 1] & 0xe0) !== 0xe0) return null;
     const version = (b[i + 1] >> 3) & 3, layer = 4 - ((b[i + 1] >> 1) & 3);
@@ -361,7 +332,6 @@
       const frame = frameAt(head, 0);
       let good = !!frame && (!key || frame.key === key);
       if (good && !key) {
-        // khung đầu tiên: phải thấy một khung nữa ngay sau nó mới chắc là đúng định dạng
         const next = await reader.bytes(at + frame.size, 10);
         const follow = next.length === 10 ? frameAt(next, 0) : null;
         good = at + frame.size >= reader.size || (!!follow && follow.key === frame.key);
@@ -400,7 +370,6 @@
     };
   }
 
-  // ------------------------------------------------------------------------ wav
   async function parseWav(reader) {
     let format = null, at = 12;
     while (at + 8 <= reader.size) {
@@ -415,7 +384,6 @@
         format = { tag, channels: view.getUint16(2, true), rate: view.getUint32(4, true), align: view.getUint16(12, true), bits: view.getUint16(14, true) };
       } else if (id === 'data' && format) {
         const start = at + 8;
-        // máy ghi ngắt giữa chừng để lại độ dài 0 hoặc 0xffffffff: lấy tới hết file
         const length = size === 0 || size === 0xffffffff ? reader.size - start : Math.min(size, reader.size - start);
         return Object.assign(format, { start, length });
       }
@@ -466,7 +434,6 @@
     };
   }
 
-  // ------------------------------------------------------------- giải mã cả file
   function wholeSource(file, kind) {
     return {
       kind: kind || 'whole',
@@ -481,7 +448,6 @@
     };
   }
 
-  /* Nguồn cắt khúc, nhưng khúc đầu tiên không giải mã được (định dạng lạ bên trong) thì thử giải mã cả file. */
   function withFallback(source, file) {
     return {
       kind: source.kind,

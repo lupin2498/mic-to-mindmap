@@ -1,13 +1,5 @@
-/* Ghép các từ vừa nhận dạng thành câu theo quãng người nói ngừng, kèm quãng im lặng trước mỗi câu (engine.joinUtterances dựa
-   vào đó để tách ý). Dùng cho bộ nhận dạng chạy trong trang (asr/asr-worker.js) và cho file ghi âm mà ứng dụng iPhone nhận
-   dạng (speech.js). Không đụng tới DOM nên chạy được trong Web Worker lẫn trong Node (tests/js/asr_test.js). */
 (function (root) {
   'use strict';
-  /* Người nói còn ngập ngừng giữa câu, nhất là trước từ khó, nên chỉ nhìn quãng ngừng thì câu bị xé vụn. Quãng ngừng cần
-     có để coi là hết câu (giây giữa đầu hai từ liền nhau, đã gồm độ dài của từ trước) còn tùy: câu mới có vài từ thì
-     phải ngừng lâu, câu đã dài thì ngừng ngắn cũng được; đang dở ở từ nối ("của", "là", "để"...) hoặc từ sau là từ
-     không mấy khi mở đầu câu ("lên", "được", "này", "nhé"...) thì chưa phải hết câu; vừa nói "ạ", "nhé" thì gần như chắc là hết;
-     người nói chậm thì mọi quãng đều dài ra. Các danh sách từ chọn theo số lần mở đầu/kết thúc câu trong văn bản thật. */
   const GAP_BY_WORDS = [[5, 2.2], [8, 1.45], [20, 1.2], [35, 0.95], [50, 0.65], [Infinity, 0.4]];
   const list = (text) => new Set(text.split(' '));
   const AFTER = [                  // từ trước quãng ngừng -> cộng thêm (giây)
@@ -43,7 +35,6 @@
       const pace = sorted.length >= 10 ? sorted[sorted.length >> 1] / USUAL_GAP : 1;
       return seconds * Math.min(1.8, Math.max(0.8, pace));
     }
-    /* Câu đã quá dài: chốt ở chỗ nghỉ dài nhất bên trong thay vì cắt ngang giữa ý đang nói. */
     relieve() {
       const count = this.words.length;
       if (count < MAX_WORDS) return;
@@ -59,7 +50,6 @@
       this.end();
       this.words = rest;
     }
-    /* words: từ của một đoạn, start: giây bắt đầu đoạn, until: chắc chắn chưa có từ nào khác cho tới giây này. */
     add(words, start, until) {
       for (const word of words) {
         const at = start + word.start;
@@ -72,7 +62,6 @@
         this.words.push({ text: word.text, at });
         this.relieve();
       }
-      // đã ngừng đủ lâu: chốt luôn, khỏi chờ từ tiếp theo
       if (this.words.length && until - this.words[this.words.length - 1].at >= this.limit('')) this.end();
     }
     pending() { return this.words.map((word) => word.text).join(' '); }
