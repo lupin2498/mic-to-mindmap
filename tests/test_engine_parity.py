@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from samples import SAMPLES
 from spoken import LECTURE, MEETING
+import test_spoken_meeting
 from test_fuzz import PIECES
 
 from app.engine_data import DATA, load_engine_data
@@ -267,7 +268,47 @@ def _handed_out(rng: random.Random, count: int = 800) -> list[str]:
                  pick("assign_endings") if rng.random() < .3 else "", pick("assign_past") if rng.random() < .05 else ""]
         return " ".join(word for word in words if word)
 
-    return [clause() + (" " + clause() if rng.random() < .25 else "") for _ in range(count)]
+    spoken = dues + ["sáng mốt", "trong bữa nay", "ba bữa nay", "trước rằm", "hai mươi tám này", "chiều mồng chín", "mai", "hôm thứ hai", "từ lúc chín giờ tối",
+                     "chủ nhật nào", "ba ngày nữa", "trước hai mươi lăm"]
+    asks = ["nhé", "nha chị", "giúp em với", "giùm tui", "cho tôi nhé", "đi", "được không em", "rồi nhé", "rồi anh", ""]
+
+    def aside() -> str:
+        """Những kiểu câu khó hơn: gọi tên ở cuối, tự nhận việc, chốt mà không nói "chốt", tự sửa hạn, kể chuyện cũ, nêu lý do, hỏi mà là nhờ..."""
+        verb, thing, due = pick("assign_verbs"), rng.choice(things), rng.choice(spoken)
+        topic = pick("topic_heads") + " " + rng.choice(things)
+        soft = rng.choice(asks + [pick("assign_soft")])
+        return " ".join(rng.choice([
+            f"{verb} {thing} {soft} {person()} {rng.choice(['', 'ơi', 'nhé', due])}",
+            f"{rng.choice(['', topic, pick('assign_open')])} {rng.choice(['để', 'thì', '', 'cứ để'])} {pick('assign_first')} {rng.choice([pick('assign_fillers'), 'sẽ', ''])} "
+            f"{rng.choice([pick('assign_take'), verb, pick('assign_self_talk'), pick('assign_tell'), pick('assign_propose')])} {thing} {rng.choice(['', due, 'cho', 'luôn'])}",
+            f"{pick('settle_open')} {rng.choice(['', 'từ ' + due, due])} {rng.choice(['', pick('settle_subjects'), 'quán mình', 'trang nhất'])} "
+            f"{rng.choice([pick('settle_verbs'), 'đi xe', 'không', 'dành cho'])} {thing} {rng.choice(['', 'nữa', 'luôn nha', 'nhé', 'thôi', pick('settle_later')])}",
+            f"{thing} {pick('settle_marks')} {thing} {due}",
+            f"{person()} {verb} {thing} {due} {pick('due_fix')} {rng.choice(spoken)} {soft}",
+            f"{rng.choice(['hồi ' + pick('past_hoi'), pick('assign_past'), 'phản hồi em', pick('assign_habit')])} {person()} {verb} {thing} {rng.choice(['', 'rồi bác ấy thôi', 'có gì đâu', due, 'nhé'])}",
+            f"{person()} {pick('assign_and')} {person()} {verb} {thing} {soft}",
+            f"{person()} {verb} {thing} {rng.choice(['', pick('embedded_questions')])} {rng.choice([pick('question_ends'), pick('favor_questions')])} {rng.choice(['', 'ạ', 'mọi người'])}",
+            f"{person()} {pick('assign_traits')} {thing} {rng.choice(['thì', 'nhờ', ''])} {rng.choice(['anh', 'chị', 'em', ''])} {verb} {thing} {soft}",
+            f"{rng.choice(['', 'mình', 'em nghĩ', 'em thấy'])} {rng.choice(['phải', 'cần phải', 'nên', 'chứ không phải', 'khỏi'])} {rng.choice([verb, 'chờ', 'tám chục', '12', 'tôi'])} {thing}",
+            f"{person()} {verb} {thing} {pick('assign_soft')} {rng.choice(['khách về là phải mát rồi', 'thứ hai là xe chạy', 'để còn đăng kiểm'])}",
+            f"{topic} {rng.choice(['là phần của', 'do', 'nói với', 'nhắn', 'xin giao'])} {person()} {rng.choice(['', pick('assign_handover'), verb + ' ' + thing])} {soft}",
+            f"{pick('bare_names')} {verb} {thing} {soft}",
+        ]).split())
+
+    out = [clause() + (" " + clause() if rng.random() < .25 else "") for _ in range(count)] + [aside() for _ in range(count)]
+    return out + [" ".join(line.split()[:rng.randrange(1, 9)]) for line in out[::8]]     # câu bị ngắt giữa chừng
+
+
+def _spoken_lines() -> list[str]:
+    """Mọi câu dùng trong tests/test_spoken_meeting.py (ở đó chỉ thử bản Python), cùng vài câu nhắm vào nhánh hiếm gặp."""
+    lines = []
+    for item in vars(test_spoken_meeting).values():
+        for mark in getattr(item, "pytestmark", []):
+            lines += [row if isinstance(row, str) else row[0] for row in mark.args[1]] if mark.name == "parametrize" else []
+    return lines + ["đợt này chị mai anh gọi lại cho khách", "hà ơi cái báo giá em gửi lại cho khách", "cô hoa khéo tay cô trang trí sân khấu",
+                    "anh chiến chịu khó hai tiếng đo nhiệt độ một lần", "bé nhi xin nghỉ từ mùng tám", "giao cho chi nhánh hà nội gửi báo cáo", "gửi cho chi",
+                    "mời khách ăn cơm vào thứ sáux rồi xhôm nay", "bên điện lực báo thứ bảy này cúp điện", "em nhận em làm cái form đăng ký cho lớp",
+                    "để chị kêu bên xử lý nước qua đo", "gửi sớm để em kiểm tra", "báo giá do chị kiên", "làm do phó giám đốc", "nhờ", "để tôi", "thôi", "vậy từ"]
 
 
 def _cases() -> list[dict]:
@@ -295,6 +336,13 @@ def _cases() -> list[dict]:
     for k, sentence in enumerate(handed):
         cases.append({"fn": "owner", "text": sentence, "participants": ["Lan", "Nguyễn Văn Bình", "Phòng kế toán"][:k % 4]})
         cases.append({"fn": "due", "text": sentence})
+    for sentence in _spoken_lines():
+        for participants in ([], ["Chi", "anh Tuấn", "Lan"]):
+            cases.append({"fn": "owner", "text": sentence, "participants": participants})
+            cases.append({"fn": "analyze", "text": "\n".join(["bình gửi biên bản họp cho mọi người trước thứ tư", sentence, "vân liên hệ bên vận chuyển nhé"]),
+                          "title": "", "participants": participants, "language": "vi"})
+        cases.append({"fn": "due", "text": sentence})
+        cases.append({"fn": "task", "text": sentence, "owner": find_owner(sentence, []), "due": find_due(sentence)})
     for k in range(0, len(handed), 8):
         cases.append({"fn": "analyze", "text": "\n".join(handed[k:k + 8]), "title": "", "participants": [], "language": "vi"})
     cases.append({"fn": "analyze", "text": long_text * 3, "title": "Họp dài", "participants": ["Tuấn", "Hà"], "language": "vi"})

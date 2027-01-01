@@ -1760,6 +1760,7 @@
   const DECISION = segmentPhrases(DATA.decision_cues);
   const ACTION_STRONG = segmentPhrases(DATA.action_strong);
   const ACTION_WEAK = segmentPhrases(DATA.action_weak);
+  const ASSIGN_VERBS_SEG = segmentPhrases(DATA.assign_verbs);
   const GREETING = segmentPhrases(DATA.greeting_cues);
   const INTRO = segmentPhrases(DATA.intro_cues);
   const CONCLUSION = segmentPhrases(DATA.conclusion_cues);
@@ -1794,6 +1795,7 @@
   const TASK_LEADS = new Set(DATA.task_leads);
   const GIVEN_NAMES = new Set(DATA.given_names);
   const HONOR_NAMES = new Set(DATA.honor_names);
+  const BARE_NAMES = new Set(DATA.bare_names);
   const ASSIGN_LEADS = new Set(DATA.assign_leads);
   const ASSIGN_LEAD_AT = plainIndex('assign_leads');
   const ASSIGN_FILLERS = plainIndex('assign_fillers');
@@ -1804,7 +1806,28 @@
   const ASSIGN_NOT_BEFORE = new Set(DATA.assign_not_before);
   const DUE_TAIL = new Set(DATA.due_tail);
   const TRAIL_WORDS = new Set(DATA.trail_particles);
-  const CALLED_PRONOUNS = new Set(['em', 'bạn', 'cậu', 'con', 'cháu']);
+  const ASSIGN_SOFT = new Set(DATA.assign_soft);
+  const ASSIGN_FAVOR_AFTER = new Set(DATA.assign_favor_after);
+  const ASSIGN_AND = new Set(DATA.assign_and);
+  const ASSIGN_OPEN = plainIndex('assign_open');
+  const ASSIGN_TRAITS = plainIndex('assign_traits');
+  const ASSIGN_FIRST = plainIndex('assign_first');
+  const ASSIGN_TAKE = plainIndex('assign_take');
+  const ASSIGN_SELF_TALK = plainIndex('assign_self_talk');
+  const ASSIGN_PROPOSE = plainIndex('assign_propose');
+  const ASSIGN_HABIT = plainIndex('assign_habit');
+  const DUE_FIX = plainIndex('due_fix');
+  const DUE_PAST_HEADS = new Set(DATA.due_past_heads);
+  const PAST_HOI = new Set(DATA.past_hoi);
+  const FAVOR_QUESTIONS = plainIndex('favor_questions');
+  const EMBEDDED_QUESTIONS = plainIndex('embedded_questions');
+  const SETTLE_OPEN = plainIndex('settle_open');
+  const SETTLE_MARKS = plainIndex('settle_marks');
+  const SETTLE_SUBJECTS = plainIndex('settle_subjects');
+  const SETTLE_VERBS = new Set(DATA.settle_verbs);
+  const SETTLE_LATER = plainIndex('settle_later');
+  // người được gọi tên rồi giao việc: "bình ơi em...", không phải người nói tự xưng "chị lan ơi em..."
+  const CALLED_PRONOUNS = new Set(['em', 'bạn', 'cậu', 'con', 'cháu', 'ông', 'bà', 'mày', 'mi']);
   const ASSIGN_ROLES = plainIndex('assign_roles');
   const ASSIGN_EVERYONE = plainIndex('assign_everyone');
   const ASSIGN_REQUEST = plainIndex('assign_request');
@@ -1819,10 +1842,25 @@
   // người nhờ: "giúp anh", "hộ em"
   const ASKERS = new Set(['anh', 'chị', 'em', 'tôi', 'mình', 'tui', 'cô', 'chú', 'bác', 'thầy', 'sếp', 'với', 'tớ', 'con', 'cháu']);
   // đang nói trong buổi họp "hôm nay", "tuần này" thì có thể là việc vừa làm, chưa chắc là hạn
-  const NOW_TIMES = new Set(['hôm nay', 'sáng nay', 'trưa nay', 'tuần này']);
+  const NOW_TIMES = new Set(['hôm nay', 'bữa nay', 'sáng nay', 'trưa nay', 'tuần này']);
+  // từ đệm giữa tên và việc mà không phải lời yêu cầu: "đạt tự lên danh sách"
+  const QUIET_FILLERS = new Set(['tự', 'cứ']);
+  // lời gọi đứng sau cùng, bỏ đi mới thấy câu hỏi: "... chưa ạ", "... được không anh"
+  const ADDRESSED = new Set(['ạ', 'anh', 'chị', 'em', 'bác', 'cô', 'chú', 'thầy', 'sếp', 'mọi người', 'các bạn', 'cả nhà', 'bác sĩ']);
+  const THIRD_PERSON = new Set(['nó', 'họ', 'ổng', 'bả', 'ảnh', 'chỉ', 'cổ', 'chúng']);
+  const DAY_PARTS = new Set(['tiếng', 'giờ', 'phút', 'ngày', 'tuần', 'tháng', 'bữa', 'hôm', 'lần', 'buổi']);
+  const COUNTS = new Set(['một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín', 'mười', 'mỗi', 'vài', 'mấy']);
+  const COMING = new Set(['tới', 'sau', 'này', 'nay', 'mai', 'mốt']);
+  const LATE_WORDS = new Set(['trễ', 'muộn', 'chậm', 'ngay', 'luôn']);
+  const OFF_WORDS = new Set(['nghỉ', 'về', 'thôi']);
+  const WAIT_WORDS = new Set(['chờ', 'đợi', 'chịu']);
+  const THINK_WORDS = new Set(['nghĩ', 'thấy']);
+  const TRAVEL_BY = new Set(['bằng', 'xe', 'tàu', 'theo']);
+  const SETTLED_ENDS = new Set(['đi', 'luôn', 'thôi', 'vậy']);
+  const AS_FOLLOWS = new Set(['thế này', 'như sau', 'như này', 'như vầy']);
   const SPEAKERS = new Set(['em', 'anh', 'chị', 'tôi', 'mình', 'tớ', 'tui']);
   // "lên kế hoạch cho tuần sau": thời gian là nội dung việc, bỏ đi thì câu cụt
-  const DUE_IS_OBJECT = new Set(['cho', 'của', 'về', 'với']);
+  const DUE_IS_OBJECT = new Set(['cho', 'của', 'về', 'với', 'bữa']);
   const DECISION_PAST = plainIndex('decision_past');
   const DECISION_OTHERS = plainIndex('decision_others');
   const DECISION_PLAIN = plainIndex('decision_cues');
@@ -1918,12 +1956,31 @@
     const words = wsWords(before);
     return words.length > 0 && ORDINAL_HEADS.has(stripPunct(words[words.length - 1]));
   }
-  /* Hạn chót trong câu: cụm thời gian đầu tiên có dấu hiệu hạn chót, không có thì cụm thời gian đầu tiên. */
+  /* "vũ lo vụ định vị nghen | thứ hai là xe chạy": ngay sau lời nhờ thì "thứ hai" là ngày, không phải số thứ tự. */
+  function afterSoft(before) {
+    const words = wsWords(before);
+    return words.length > 0 && ASSIGN_SOFT.has(stripPunct(words[words.length - 1]));
+  }
+  /* Mốc thời gian chỉ để kể, không phải hạn: "hôm thứ hai em soi rồi", "từ lúc chín giờ tối", "chủ nhật nào cũng phải đi". */
+  function toldTime(low, start, end) {
+    const before = wsWords(low.slice(0, start));
+    const after = wsWords(low.slice(end));
+    if (after.length && stripPunct(after[0]) === 'nào') return true;
+    const last = before.length ? stripPunct(before[before.length - 1]) : '';
+    const found = low.slice(start, end);
+    if ((found === 'hôm nay' || found === 'bữa nay') && COUNTS.has(last)) return true;   // "kêu rột rột ba bữa nay rồi"
+    if (found === 'mai' && ASSIGN_HONORIFICS.has(last)) return true;   // "chị mai anh gọi lại": Mai là tên người
+    const tail = found.slice(found.lastIndexOf(' ') + 1);
+    if (DUE_PAST_HEADS.has(last) && !COMING.has(tail)) return true;
+    return last === 'từ' && found.includes(' giờ') && tail !== 'mai';
+  }
+  /* Hạn chót trong câu: cụm thời gian đầu tiên có dấu hiệu hạn chót, không có thì cụm thời gian đầu tiên. Người nói tự sửa
+     ("thứ ba à quên thứ tư tuần tới") thì lấy mốc sau. */
   function findDue(sentence) {
     const text = normalizeWs(sentence);
     const low = text.toLowerCase();
     const same = low.length === text.length;
-    let first = '';
+    const times = [];
     DUE_RE.lastIndex = 0;
     let match;
     while ((match = DUE_RE.exec(low)) !== null) {
@@ -1932,14 +1989,22 @@
       if (start > 0 && isWordChar(charBefore(low, start))) continue;
       if (end < low.length && isWordChar(charAt(low, end))) continue;
       const found = match[0];
-      if (ORDINAL_DAYS.has(found) && (start === 0 || low.slice(end, end + 3) === ' là' || counted(low.slice(0, start)))) continue;
-      const result = same ? text.slice(start, end) : found;
-      if (markedDue(low, start, found)) return result;
-      if (!first) first = result;
+      if (ORDINAL_DAYS.has(found) && (start === 0 || (low.slice(end, end + 3) === ' là' && !afterSoft(low.slice(0, start)))
+          || counted(low.slice(0, start)))) continue;
+      if (toldTime(low, start, end)) continue;
+      times.push([start, end, markedDue(low, start, found)]);
     }
-    return first;
+    if (!times.length) return '';
+    let k = Math.max(0, times.findIndex((time) => time[2]));
+    while (k + 1 < times.length) {
+      const between = wsWords(low.slice(times[k][1], times[k + 1][0])).map(stripPunct);
+      if (!between.length || between.length > 4 || findPhrase(between, DUE_FIX) < 0) break;
+      k += 1;
+    }
+    return (same ? text : low).slice(times[k][0], times[k][1]);
   }
 
+  // ----------------------------------------------------- giao việc bằng miệng
   /* Ngay sau tên là việc phải làm: "viết bài", "đi xem mẫu", "xuống kho kiểm tra". */
   function verbFollows(low, j) {
     const n = low.length;
@@ -1954,10 +2019,80 @@
     while (j < low.length) {
       const size = matchAt(low, j, ASSIGN_FILLERS);
       if (size === 0) break;
-      if (!GAP_WORDS.has(low[j])) asked = true;
+      if (!GAP_WORDS.has(low[j]) && !QUIET_FILLERS.has(low[j])) asked = true;
       j += size;
     }
     return [j, asked];
+  }
+  /* Số từ của cụm thời hạn bắt đầu đúng ở vị trí i (0 nếu không có). */
+  function dueAt(low, i) {
+    for (let size = Math.min(7, low.length - i); size > 0; size--) if (DUE_ONLY_RE.test(low.slice(i, i + size).join(' '))) return size;
+    return 0;
+  }
+  /* Hạn nói rõ là hạn: "trước thứ sáu", "trong tuần này". */
+  function isMarked(due) {
+    return due !== '' && DUE_PREPOSITIONS.has(wsWords(due)[0].toLowerCase());
+  }
+  /* Bỏ lời mở đầu: "thôi", "còn", "ngay tối nay", "trước thứ sáu thì": [vị trí mới, có mốc thời gian ở đầu hay không]. */
+  function skipLeads(low) {
+    const n = low.length;
+    let lead = 0, timed = false;
+    while (lead < n) {
+      let size = matchAt(low, lead, ASSIGN_LEAD_AT) || matchAt(low, lead, ASSIGN_OPEN);
+      if (size === 0 && !timed) {   // "sáng mai lan gửi báo giá", "trước thứ sáu thì phòng kế toán nộp..."
+        size = dueAt(low, lead);
+        if (low[lead] === 'mai' && lead + 1 < n && ASSIGN_HONORIFICS.has(low[lead + 1])) size = 1;   // "mai anh tuấn qua lấy mẫu"
+        if (size > 0 && lead + size + 3 <= n) timed = true;
+        else size = 0;
+      }
+      if (size === 0) break;
+      lead += size;
+    }
+    return [lead, timed];
+  }
+  /* Hết lời giao việc, phần sau chỉ là giải thích: "lên sửa máy lạnh trước mười giờ nha | khách về là phải mát rồi".
+     keepDue: thời hạn nói ngay sau đó vẫn thuộc lời giao việc: "lo vụ định vị nghen thứ hai | là xe chạy rồi". */
+  function requestEnd(low, keepDue) {
+    const n = low.length;
+    for (let k = 3; k < n - 3; k++) {
+      if (!ASSIGN_SOFT.has(low[k])) continue;
+      const at = ASKERS.has(low[k + 1]) ? k + 2 : k + 1;
+      if (verbFollows(low, skipFillers(low, at)[0])) continue;
+      const after = k + 1 + (keepDue ? dueAt(low, k + 1) : 0);
+      if (after === k + 1 || (after < n && !verbFollows(low, skipFillers(low, after)[0]))) return after;
+    }
+    return n;
+  }
+  /* Chuyện đã xong ("... rồi anh"), lời phủ nhận ("... có thay cái gì đâu"), chuyện vẫn thường làm. */
+  function isOver(all) {
+    const low = all.slice(0, requestEnd(all, false));
+    let end = low.length;
+    while (end > 1 && (TRAIL_WORDS.has(low[end - 1]) || ASSIGN_SOFT.has(low[end - 1]))) end -= 1;
+    if (findPhrase(low, ASSIGN_HABIT) >= 0) return true;   // "bình thường thì mình nộp báo cáo vào thứ hai"
+    let last = end - 1;
+    if (last > 0 && ASKERS.has(low[last])) last -= 1;
+    if (low[last] === 'rồi' || (low[last] === 'đâu' && low.includes('có'))) return true;
+    for (let i = 1; i < end - 1; i++) {   // "bác cả xem ngày rồi bác ấy bảo ...": kể tiếp chuyện đã làm
+      if (low[i] === 'rồi' && (THIRD_PERSON.has(low[i + 1]) || (i + 2 < end && HONORIFICS.has(low[i + 1]) && low[i + 2] === 'ấy'))) return true;
+    }
+    return false;
+  }
+  /* Chỗ nhắc mốc đã qua: "hôm qua", "hồi tháng trước", "từ hôm mồng hai" (-1 nếu không có). */
+  function pastAt(low, due) {
+    let rest = low;
+    const parts = bareParts(due);
+    for (let i = 0; parts.length && i + parts.length <= low.length; i++) {   // "báo cáo tuần trước thứ sáu": bỏ hạn "trước thứ sáu" thì không còn "tuần trước"
+      if (parts.every((part, k) => low[i + k] === part)) {
+        rest = low.slice(0, i).concat(parts.map(() => ''), low.slice(i + parts.length));
+        break;
+      }
+    }
+    const at = findPhrase(rest, ASSIGN_PAST);
+    for (let i = 0; i < rest.length - 1; i++) {   // "hồi tết mình qua đó", không phải "phản hồi em"
+      if (at >= 0 && i >= at) break;
+      if (rest[i] === 'hồi' && PAST_HOI.has(rest[i + 1]) && (i === 0 || !PAIRS.has(rest[i - 1] + ' hồi'))) return i;
+    }
+    return at;
   }
 
   /* Người hay bộ phận nhận việc đứng ở vị trí i: [số từ, nhãn, loại]; không có thì [0, '', '']. Bộ nhận dạng viết tên bằng chữ thường nên
@@ -1968,8 +2103,10 @@
     for (const name of participants) {
       const parts = bareParts(name);
       for (const at of (honor >= 0 ? [honor, i] : [i])) {
-        if (at + parts.length > i && at + parts.length - i > size && at + parts.length <= n && parts.every((part, k) => low[at + k] === part)) {
-          size = at + parts.length - i;
+        const after = at + parts.length;
+        if (after > i && after - i > size && after <= n && parts.every((part, k) => low[at + k] === part)
+            && !(after < n && COMPOUNDS.has(low[after - 1] + ' ' + low[after]))) {   // "chi nhánh hà nội": "chi" không phải người tên Chi
+          size = after - i;
           label = name;
         }
       }
@@ -2001,16 +2138,20 @@
       if (ok && last + 1 < n && PAIRS.has(low[last] + ' ' + low[last + 1])) ok = false;
       if (ok) return [size, prefix + bare.slice(i, i + size).map(capitalizeFirst).join(' '), 'name'];
     }
+    if (honor < 0 && BARE_NAMES.has(low[i]) && !paired && verbFollows(low, i + 1)) return [1, capitalizeFirst(bare[i]), 'guess'];   // "thơ thay giùm chị mấy bình hoa nha"
     if (honor < 0) {
       const unit = matchAt(low, i, ORG_UNITS);
       if (unit > 0) {
+        const named = (count) => [count, capitalizeFirst(bare.slice(i, i + count).join(' ')), 'org'];
+        const role = matchAt(low, i + unit, ASSIGN_ROLES);
+        if (role > 0) return named(unit + role);   // "bên tạp vụ", "phòng kế toán"
+        if (i + unit + 1 < n && COUNTS.has(low[i + unit]) && (asked || verbFollows(low, skipFillers(low, i + unit + 1)[0]))) return named(unit + 1);   // "nhóm hai"
+        if (i + unit + 2 < n && PAIRS.has(low[i + unit] + ' ' + low[i + unit + 1])   // "đội an toàn", "tổ bảo trì"
+            && (asked || verbFollows(low, skipFillers(low, i + unit + 2)[0]))) return named(unit + 2);
         for (let more = 1; more <= 3; more++) {
           const j = i + unit + more;
           if (j >= n || NOT_NAMES.has(low[j - 1]) || HONORIFICS.has(low[j - 1]) || STOPWORDS.has(low[j - 1])) break;
-          const k = skipFillers(low, j)[0];
-          if (verbFollows(low, k) && !COMPOUNDS.has(low[j - 1] + ' ' + low[j])) {
-            return [unit + more, capitalizeFirst(bare.slice(i, j).join(' ')), 'org'];
-          }
+          if (verbFollows(low, skipFillers(low, j)[0]) && !COMPOUNDS.has(low[j - 1] + ' ' + low[j])) return named(unit + more);
         }
       }
     } else if (!paired && cpLen(low[i]) >= 2 && ALPHA_ONLY_RE.test(low[i]) && !NOT_NAMES.has(low[i]) && !STOPWORDS.has(low[i])
@@ -2029,38 +2170,102 @@
     const named = lead < n && matchAt(low, lead, TOPIC_HEADS) > 0;
     for (let p = lead; p < n - 1; p++) {
       const cue = matchAt(low, p, ASSIGN_REQUEST);
-      if (cue > 0) {
+      if (cue > 0 && !(p > lead && PAIRS.has(low[p - 1] + ' ' + low[p]))) {
         if (ASSIGN_TELL.has(low[p]) && p > lead) continue;   // "anh tuấn bảo lan gửi": kể lại lời người khác
         // "gửi sớm để lan kiểm tra": mục đích, không phải giao việc
         if (low[p] === 'để' && p > lead && (p - lead > TOPIC_WORDS || (!named && !GAP_WORDS.has(low[p - 1])))) continue;
         starts.push([p + cue, p, true]);
-      } else if (p - lead >= 2) {
-        if (low[p] === 'thì') starts.push([p + 1, p, false]);
-        else if (named && p - lead <= TOPIC_WORDS && (ASSIGN_HONORIFICS.has(low[p]) || GIVEN_NAMES.has(low[p]))
-          && !ASSIGN_NOT_BEFORE.has(low[p - 1]) && !PAIRS.has(low[p - 1] + ' ' + low[p])) starts.push([p, p, false]);   // "môi | trường xuất bản"
+      } else if (low[p] === 'thì' && p > lead && (p - lead > 1 || (!STOPWORDS.has(low[lead]) && !NOT_NAMES.has(low[lead])))) {
+        starts.push([p + 1, p, false]);   // "poster thì my vẽ"
+      } else if (low[p] === 'do' && p - lead >= 2) {
+        starts.push([p + 1, p, false]);   // "phần âm thanh do | khoa phụ trách"
+      } else if (p - lead >= 2 && named && p - lead <= TOPIC_WORDS && !ASSIGN_NOT_BEFORE.has(low[p - 1]) && !PAIRS.has(low[p - 1] + ' ' + low[p])) {
+        const unit = matchAt(low, p, ORG_UNITS) > 0 && !PAIRS.has(low[p] + ' ' + low[p + 1]);
+        // "phần khảo sát | nhóm hai làm"; không cắt "môi | trường", "bên | an phát"
+        if (ASSIGN_HONORIFICS.has(low[p]) || unit || (GIVEN_NAMES.has(low[p]) && matchAt(low, p - 1, ORG_UNITS) === 0)) starts.push([p, p, false]);
       }
     }
     return starts;
   }
 
-  /* Bỏ một cụm từ khỏi câu: "báo cáo tuần trước thứ sáu" bỏ hạn "trước thứ sáu" thì không còn "tuần trước". */
-  function without(low, phrase) {
-    const parts = bareParts(phrase);
-    for (let i = 0; parts.length && i + parts.length <= low.length; i++) {
-      if (parts.every((part, k) => low[i + k] === part)) return low.slice(0, i).concat([''], low.slice(i + parts.length));
+  /* Có lời nhờ: câu kết bằng "nhé", "giúp", "giùm chị"; hoặc "nha", "giúp", "hộ", "đi" đứng sau việc ("dán giúp cái biển cảnh báo",
+     "my vẽ nha gửi bản nháp vào nhóm", "lên danh sách đi cuối tuần này đưa bố xem"). */
+  function isPolite(low, at, end) {
+    const n = low.length;
+    if (ASSIGN_ENDINGS.has(low[n - 1]) || ASSIGN_ENDINGS.has(low[end - 1])
+        || (end > 1 && ASKERS.has(low[end - 1]) && ASSIGN_FAVOR.has(low[end - 2]))) return true;
+    for (let k = at + 1; k < n; k++) {
+      if (ASSIGN_SOFT.has(low[k])) return true;
+      if (low[k] === 'đi' && (k + 1 === n || low[k + 1] === 'để' || dueAt(low, k + 1) > 0)) return true;
+      if (ASSIGN_FAVOR.has(low[k]) && k + 1 < n && (ASKERS.has(low[k + 1]) || ASSIGN_FAVOR_AFTER.has(low[k + 1]))
+          && !PAIRS.has(low[k - 1] + ' ' + low[k]) && !PAIRS.has(low[k] + ' ' + low[k + 1])) return true;
     }
-    return low;
+    return false;
   }
-  /* Câu kết bằng lời nhờ: "... nhé", "... giúp", "... giùm chị". */
-  function isPolite(low, end) {
-    return ASSIGN_ENDINGS.has(low[low.length - 1]) || ASSIGN_ENDINGS.has(low[end - 1])
-      || (end > 1 && ASKERS.has(low[end - 1]) && ASSIGN_FAVOR.has(low[end - 2]));
+  /* Giữa tên và việc có lời giải thích vì sao giao cho người này; trả chỗ việc bắt đầu, không có thì -1.
+     "chị nhàn | giữ sổ thì chị | đi nhắc từng nhà", "hậu | rành điện con | tháo ra coi", "quỳnh | ở hiện trường từ đầu thì | theo luôn vụ này". */
+  function afterReason(low, j, honor) {
+    const n = low.length;
+    const trait = matchAt(low, j, ASSIGN_TRAITS) > 0;
+    for (let p = j + 2; p < Math.min(j + 12, n - 1); p++) {
+      const linked = low[p] === 'thì' || low[p] === 'nhờ';
+      let k = linked ? p + 1 : p;
+      const again = honor >= 0 ? low[k] === low[honor] : CALLED_PRONOUNS.has(low[k]);
+      if (!((trait && (linked || again)) || (linked && again))) continue;
+      k = skipFillers(low, again ? k + 1 : k)[0];
+      if (verbFollows(low, k)) return k;
+    }
+    return -1;
+  }
+  /* Giữa tên và việc có lời chen: [chỗ việc bắt đầu, lời chen từ đâu, tới đâu]; không tìm ra việc thì [-1, 0, 0].
+     "anh chiến chịu khó | hai tiếng | đo nhiệt độ", "cô hoa | khéo tay | cô trang trí", "hà ơi | cái báo giá | em gửi lại". */
+  function pastAside(low, j, honor, called) {
+    const n = low.length;
+    let size = dueAt(low, j);
+    if (size === 0 && low[j] === 'mai') size = 1;   // "nhắn tuấn | mai | đem cái thang qua"
+    if (size === 0 && j + 1 < n && COUNTS.has(low[j]) && DAY_PARTS.has(low[j + 1])) size = 2;
+    if (size > 0) {
+      const k = skipFillers(low, j + size)[0];
+      if (verbFollows(low, k)) return [k, 0, 0];
+    }
+    for (let p = j + 1; p < Math.min(j + 10, n - 1); p++) {
+      if (honor >= 0 ? low[p] !== low[honor] : !(called && CALLED_PRONOUNS.has(low[p]))) continue;
+      const k = skipFillers(low, p + 1)[0];
+      if (!verbFollows(low, k)) continue;
+      let until = p;
+      while (until > j && GAP_WORDS.has(low[until - 1])) until -= 1;
+      return called && until - j >= 2 ? [k, j, until] : [k, 0, 0];
+    }
+    return [-1, 0, 0];
+  }
+  /* Việc nói trước, gọi tên ở cuối: "in lại toàn bộ nhãn cho tôi nhé | nhung | chậm nhất thứ hai", "hỏi bên thiết kế đi | kiệt".
+     Trả [người, loại, chỗ việc bắt đầu, chỗ gọi tên từ đâu tới đâu]. */
+  function namedLast(bare, low, lead, participants) {
+    const n = low.length;
+    const at = skipFillers(low, lead)[0];
+    if (!verbFollows(low, at)) return ['', '', -1, [0, 0]];
+    for (let p = at + 2; p < n; p++) {
+      const before = low[p - 1];
+      if (!(ASSIGN_SOFT.has(before) || before === 'đi' || before === 'ạ' || ASSIGN_FAVOR.has(before)
+            || (before === 'với' && (ASSIGN_FAVOR.has(low[p - 2]) || (p >= 3 && ASSIGN_FAVOR.has(low[p - 3]))))
+            || (ASKERS.has(before) && !ASSIGN_HONORIFICS.has(before) && (ASSIGN_FAVOR.has(low[p - 2]) || low[p - 2] === 'cho')))) continue;
+      let i = p, honor = -1;
+      if (ASSIGN_HONORIFICS.has(low[i]) && i + 1 < n && matchAt(low, i, ASSIGN_ROLES) === 0) { honor = i; i += 1; }
+      const [size, label, kind] = spokenName(bare, low, i, honor, participants, true);
+      if (size === 0 || kind === 'guess' || kind === 'all') continue;
+      let after = i + size;
+      if (after < n && low[after] === 'ơi') after += 1;
+      if (after < n && !(TRAIL_WORDS.has(low[after]) || ASSIGN_SOFT.has(low[after]) || DEADLINE_WORDS.has(low[after])
+                         || LATE_WORDS.has(low[after]) || dueAt(low, after) > 0)) continue;   // "gửi cho anh bình xem": chưa hết câu
+      return [label, kind, at, [p, after]];
+    }
+    return ['', '', -1, [0, 0]];
   }
 
-  const NO_ASSIGNMENT = ['', '', -1, false, [0, 0]];
+  const NO_ASSIGNMENT = ['', '', -1, false, [0, 0], [0, 0]];
   /* Giao việc bằng miệng: "lan viết lại bài trước thứ sáu", "bình ơi em liên hệ khách", "nhờ thầy dũng làm phiếu đề xuất",
-     "danh sách học sinh thì cô yến lập". Trả [người nhận, loại, vị trí việc bắt đầu, chắc chắn, phần nêu việc đứng trước tên].
-     settled: đã biết câu này giao việc cho ai, chỉ cần tìm chỗ việc bắt đầu. */
+     "danh sách học sinh thì cô yến lập", "in lại nhãn cho tôi nhé nhung". Trả [người nhận, loại, vị trí việc bắt đầu, chắc chắn,
+     phần nêu việc đứng trước tên, chỗ gọi tên nằm giữa hay sau việc]. settled: đã biết câu này giao việc cho ai, chỉ cần tìm chỗ việc bắt đầu. */
   function spokenAssignment(sentence, participants, settled) {
     const words = wsWords(sentence);
     const n = words.length;
@@ -2070,27 +2275,27 @@
     let end = n;
     while (end > 1 && TRAIL_WORDS.has(low[end - 1])) end -= 1;
     const due = findDue(sentence);
-    if (low[end - 1] === 'rồi' || findPhrase(without(low, due), ASSIGN_PAST) >= 0) return NO_ASSIGNMENT;   // chuyện đã xong
-    const polite = isPolite(low, end);
-    let lead = 0, timed = false;
-    while (lead < n) {
-      let size = matchAt(low, lead, ASSIGN_LEAD_AT);
-      if (size === 0 && !timed) {   // "sáng mai lan gửi báo giá", "trước thứ sáu thì phòng kế toán nộp..."
-        for (let k = Math.min(5, n - lead - 3); k > 0; k--) {
-          if (DUE_ONLY_RE.test(low.slice(lead, lead + k).join(' '))) { size = k; timed = true; break; }
-        }
-      }
-      if (size === 0) break;
-      lead += size;
-    }
+    if (isOver(low)) return NO_ASSIGNMENT;
+    const past = pastAt(low, due);
+    const [lead, timed] = skipLeads(low);
     const dated = due !== '' && !(timed && NOW_TIMES.has(due.toLowerCase()));   // "sáng nay anh tuấn gửi báo giá": có thể là chuyện đã làm
     for (const [at, until, asked] of assignmentStarts(low, lead)) {
       let i = at, honor = -1;
       if (i < n && ASSIGN_HONORIFICS.has(low[i]) && matchAt(low, i, ASSIGN_ROLES) === 0) { honor = i; i += 1; }   // "bác sĩ": "bác" không phải xưng hô
       if (i >= n) continue;
-      const [size, label, kind] = spokenName(bare, low, i, honor, participants, asked);
-      if (size === 0) continue;
-      let j = i + size;
+      const found = spokenName(bare, low, i, honor, participants, asked);
+      const kind = found[2];
+      let label = found[1];
+      if (found[0] === 0) continue;
+      let j = i + found[0];
+      while (j + 2 < n && ASSIGN_AND.has(low[j])) {   // "lan và tuấn", "anh hùng với chị mai"
+        let k = j + 1, second = -1;
+        if (ASSIGN_HONORIFICS.has(low[k]) && matchAt(low, k, ASSIGN_ROLES) === 0) { second = k; k += 1; }
+        const [more, other, otherKind] = spokenName(bare, low, k, second, participants, asked);
+        if (more === 0 || otherKind === 'guess' || otherKind === 'all') break;
+        label = label + ' ' + bare[j] + ' ' + other;
+        j = k + more;
+      }
       const called = j < n && low[j] === 'ơi';
       if (called) {
         j += 1;
@@ -2106,33 +2311,114 @@
       if (asked && low[at - 1] === 'nhờ' && (rest.includes('mà') || rest.includes('nên'))) continue;   // "nhờ anh tuấn hỗ trợ mà xong sớm": kể công
       let topic = [lead, until];
       while (topic[1] > lead && (DELEGATION_FILLERS.has(low[topic[1] - 1]) || SPEAKERS.has(low[topic[1] - 1]))) topic = [lead, topic[1] - 1];   // "phần này thì em | nhờ anh tuấn"
-      const named = matchAt(low, lead, TOPIC_HEADS) > 0 || (until > lead && GAP_WORDS.has(low[until - 1]));
-      if (topic[1] - lead < 2 || topic[1] - lead > TOPIC_WORDS || (asked && !named && n - j >= 2)) topic = [0, 0];   // "mình gửi file rồi | nhờ tuấn gọi lại": phần trước là câu khác
+      const named = matchAt(low, lead, TOPIC_HEADS) > 0 || (until > lead && (GAP_WORDS.has(low[until - 1]) || low[until] === 'là'));
+      const least = low[until] === 'thì' ? 1 : 2;
+      if (topic[1] - lead < least || topic[1] - lead > TOPIC_WORDS || (asked && !named && n - j >= 2)) topic = [0, 0];   // "mình gửi file rồi | nhờ tuấn gọi lại": phần trước là câu khác
+      const later = afterReason(low, j, honor);
+      if (later >= 0) j = later;
+      if (until < at && low[until] === 'do' && matchAt(low, j, ASSIGN_HANDOVER) === 0) continue;   // "lỗi này do tuấn làm sai"
+      if (!verbFollows(low, j) && (!asked || ASSIGN_TELL.has(low[until]))) {
+        const [k, left, right] = pastAside(low, j, honor, called);
+        if (k >= 0) {
+          j = k;
+          if (right > left && topic[1] === 0) topic = [left, right];
+        }
+      }
       if (!verbFollows(low, j)) {
-        const handed = asked && low[at - 1] !== 'để' && !ASSIGN_TELL.has(low[at - 1]) && kind !== 'guess';
-        if (!handed || (j < n && ASSIGN_NOT_AFTER.has(low[j]))) continue;
+        if (past >= 0) return NO_ASSIGNMENT;
+        const handed = asked && low[until] !== 'để' && !ASSIGN_TELL.has(low[until]) && kind !== 'guess';
+        if (!handed || (j < n && (ASSIGN_NOT_AFTER.has(low[j]) || CLAUSE_END.has(lastChar(words[j - 1]))))) continue;   // "giao cho Bình, Lan sẽ hỗ trợ": phần sau là việc của người khác
+        while (j < n && (ASSIGN_SOFT.has(low[j]) || TRAIL_WORDS.has(low[j]))) j += 1;   // "tin xăng dầu là phần của ban kinh tế nhé | có giá mới thì đẩy lên"
         if (n - j < 2 && topic[1] === 0) continue;
-        return [label, kind, j, true, topic];
+        return [label, kind, j, true, topic, [0, 0]];
       }
       const verb = matchAt(low, j, ASSIGN_VERBS);
       if (verb > 0 && j + verb < n && (low[j + verb] === 'là' || low[j + verb] === 'rằng' || (low[j + verb] === 'lại' && low[j + verb + 1] === 'là'))) {
         return NO_ASSIGNMENT;   // "anh tú báo là chiều nay mưa": thuật lại lời nói
       }
+      if (low[j] === 'xin' && OFF_WORDS.has(low[j + 1])) return NO_ASSIGNMENT;   // "bé nhi xin nghỉ từ mùng tám": báo nghỉ
+      if ((low[j] === 'báo' || low[j] === 'nhắn') && verb === 1) {
+        const size = j + 1 < n ? dueAt(low, j + 1) : 0;
+        if (size > 0 && end - (j + 1 + size) >= 2) return NO_ASSIGNMENT;   // "bên điện lực báo thứ bảy này cúp điện"
+      }
+      const polite = isPolite(low, j, end);
+      if (past >= 0 && (past < j || !(polite || isMarked(due)))) return NO_ASSIGNMENT;   // "hôm qua lan gửi báo giá"; còn "kiểm lại lô nhập hôm mồng ba đi nhé" vẫn là giao việc
+      if (matchAt(low, j, ASSIGN_PROPOSE) > 0 && !(called || asked || polite)) continue;   // "chị lan đề xuất chuyển ngân sách": góp ý, không phải nhận việc
+      if (kind === 'guess' && honor < 0 && !(asked || polite || called)) continue;
+      if (kind === 'org' && low[i] === 'bên' && matchAt(low, i + 1, ASSIGN_ROLES) === 0
+          && !(asked || polite || called || told || isMarked(due))) continue;   // "bên tỉnh đoàn gửi giấy mời dự hội trại ngày mười chín": tin từ bên ngoài
       const handover = matchAt(low, j, ASSIGN_HANDOVER);
       // "khoa lo phần âm thanh" là nhận việc; "lan lo không kịp" là lo lắng
       const takes = handover > 0 && (low[j] !== 'lo' || matchAt(low, j + 1, TOPIC_HEADS) > 0);
       if (handover > 0 && verbFollows(low, j + handover)) j += handover;   // "em phụ trách liên hệ nhà cung cấp": việc là "liên hệ nhà cung cấp"
       if (n - j < 2 && topic[1] === 0) continue;
-      // "các bạn", "mọi người" kèm phần nói trước thường là lời dẫn trong bài nói ("nếu hay thì các bạn theo dõi nhé")
-      let sure = called || (asked && (kind !== 'all' || low[at - 1] !== 'để')) || (polite && (kind !== 'all' || topic[1] === 0)) || (told && honor >= 0);
+      let sure = called || ((asked || polite) && kind !== 'all') || (told && honor >= 0);
       if (!sure && dated) sure = kind !== 'all' || !NOW_TIMES.has(due.toLowerCase());
       if (!sure && takes) sure = kind !== 'all';
-      if (!(sure || settled) && (kind === 'guess' || kind === 'all' || (topic[1] > 0 && until === at))) continue;   // "cái máy anh tuấn mua": chưa đủ dấu hiệu giao việc
-      return [label, kind === 'guess' ? 'name' : kind === 'all' ? 'org' : kind, j, sure, topic];
+      // "các bạn", "mọi người" kèm phần nói trước thường là lời dẫn trong bài nói ("nếu hay thì các bạn theo dõi nhé")
+      if (!(sure || settled) && (kind === 'guess' || (kind === 'all' && !((asked || polite) && topic[1] === 0)) || (at > lead && until === at))) {
+        continue;   // chỉ có tên lạ, hay "cái máy anh tuấn mua": chưa đủ dấu hiệu giao việc
+      }
+      return [label, kind === 'guess' ? 'name' : kind === 'all' ? 'org' : kind, j, sure, topic, [0, 0]];
     }
-    return NO_ASSIGNMENT;
+    const [label, kind, at, gap] = namedLast(bare, low, lead, participants);
+    return label && (past < 0 || past > at) ? [label, kind, at, true, [0, 0], gap] : NO_ASSIGNMENT;
   }
 
+  /* Người nói tự nhận việc: "để tôi gọi thợ", "hồ sơ thì tui ráng làm cho xong trong tối nay", "cái đó em nhận". Không biết là ai nên
+     chỉ trả [chỗ việc bắt đầu, phần nêu việc đứng trước]; không phải thì [-1, [0, 0]]. */
+  function selfAssignment(sentence) {
+    const none = [-1, [0, 0]];
+    const low = wsWords(sentence).map((w) => stripPunct(w).toLowerCase());
+    const n = low.length;
+    if (n < 4) return none;
+    let end = n;
+    while (end > 1 && TRAIL_WORDS.has(low[end - 1])) end -= 1;
+    const due = findDue(sentence);
+    if (isOver(low) || pastAt(low, due) >= 0) return none;
+    const lead = skipLeads(low)[0];
+    const named = lead < n && matchAt(low, lead, TOPIC_HEADS) > 0;
+    for (let p = lead; p < n - 2; p++) {
+      const offered = low[p] === 'để';
+      let k;
+      if (offered || (low[p] === 'thì' && p > lead)) k = p + 1;
+      else if (p === lead || (named && p - lead >= 2) || dueAt(low, p) > 0) k = p;   // "ủng thì tôi biết chỗ bán | chiều mai tôi qua lấy"
+      else continue;
+      k += dueAt(low, k);   // "thì tối nay tôi gọi điện"
+      const first = matchAt(low, k, ASSIGN_FIRST);
+      if (first === 0) continue;
+      let j = skipFillers(low, k + first)[0];
+      const take = matchAt(low, j, ASSIGN_TAKE);
+      if (take > 0) {
+        const again = matchAt(low, j + take, ASSIGN_FIRST);
+        const next = skipFillers(low, j + take + again)[0];
+        if (again > 0 && verbFollows(low, next)) j = next;   // "em nhận em làm cái form đăng ký"
+        else if (verbFollows(low, j + take)) j += take;
+      } else if (!(offered && n - j >= 4 && (ASSIGN_TELL.has(low[j]) || low[j] === 'nhờ'))   // "để chị kêu bên xử lý nước qua đo"
+          && (!verbFollows(low, j) || matchAt(low, j, ASSIGN_PROPOSE) > 0)) continue;   // "em đề xuất chuyển ngân sách": góp ý
+      const rest = low.slice(j);
+      const dated = due !== '' && (!NOW_TIMES.has(due.toLowerCase()) || rest.includes('luôn') || rest.includes('ngay'));
+      const helps = low[end - 1] === 'cho';   // "để em hỏi giá lại cho"
+      const will = low.slice(k + first, j).includes('sẽ');   // "anh sẽ làm việc với bên cung cấp"
+      const talking = matchAt(low, j, ASSIGN_SELF_TALK);   // "để em xem", "để mình nói thêm"; "làm việc với khách" thì không
+      const talk = talking > 0 && talking >= matchAt(low, j, ASSIGN_VERBS);
+      if (!(offered || take > 0 || dated || will) || (talk && !dated && take === 0 && !helps)) continue;
+      let until = p;
+      while (until > lead && (low[until - 1] === 'thì' || low[until - 1] === 'thôi')) until -= 1;
+      const kept = until - lead >= 1 && until - lead <= TOPIC_WORDS && (named || until < p || low[p] === 'thì' || dueAt(low, p) > 0);
+      if (offered && p > lead && !kept && !helps) continue;   // "gửi sớm để em kiểm tra": mục đích
+      if (!kept && n - j < 2) continue;
+      return [j, kept ? [lead, until] : [0, 0]];
+    }
+    return none;
+  }
+
+  /* Tên có trong danh sách tên gọi, không phải từ lạ đứng sau xưng hô ("gửi lại anh | file thiết kế"). */
+  function isKnownName(who) {
+    const parts = bareParts(who);
+    const last = parts[parts.length - 1];
+    return GIVEN_NAMES.has(last) || HONOR_NAMES.has(last);
+  }
   /* Nhiều việc nói liền trong một câu: "lan viết bài trước thứ sáu | còn tuấn thì gọi cho khách"; hoặc câu nói trước dính vào lời giao việc:
      "vậy là chỉ đủ hai tuần | bạn ngọc lập đề nghị mua dầu hôm nay". Trả [[đoạn, người, hạn]]; cả câu chỉ là một việc thì trả []. */
   function splitAssignments(sentence, participants) {
@@ -2148,9 +2434,10 @@
       const led = ASSIGN_LEADS.has(low[p]) || ASSIGN_HONORIFICS.has(low[p]);
       const unit = matchAt(low, p, ORG_UNITS) > 0 || matchAt(low, p, ASSIGN_ROLES) > 0;
       if (!led && !unit && !GIVEN_NAMES.has(low[p]) && !heads.has(low[p])) continue;
-      if (PAIRS.has(low[p - 1] + ' ' + low[p])) continue;   // "liên hệ trung | tâm kiểm định"
+      // "liên hệ trung | tâm kiểm định", "xuân | quỳnh chọn đề tài", "tổ | bảo vệ dán"
+      if (PAIRS.has(low[p - 1] + ' ' + low[p]) || (!led && (GIVEN_NAMES.has(low[p - 1]) || matchAt(low, p - 1, ORG_UNITS) > 0))) continue;
       const [who, kind, , sure, topic] = spokenAssignment(words.slice(p).join(' '), participants);
-      if (!who) continue;
+      if (!who || (kind === 'name' && !isKnownName(who))) continue;
       const before = words.slice(begin, p).join(' ');
       const head = locateOwner(before, participants)[0] || spokenAssignment(before, participants)[0];
       if (head) {
@@ -2268,7 +2555,9 @@
     const delegated = delegatedTo(words, bare, low, participants);
     if (delegated[0]) return [delegated[0], delegated[1], true];
     let verbAt = -1;
-    for (let i = 0; i < n; i++) if (matchAt(low, i, OWNER_VERBS) > 0) { verbAt = i; break; }
+    for (let i = 0; i < n; i++) {
+      if (matchAt(low, i, OWNER_VERBS) > 0 && !(i > 0 && PAIRS.has(low[i - 1] + ' ' + low[i]))) { verbAt = i; break; }   // "đội hậu cần lo"
+    }
     // tên có thể cách động từ một từ đệm: "em Minh thì cần ..."
     let nameEnd = verbAt;
     if (verbAt >= 2 && GAP_WORDS.has(low[verbAt - 1])) nameEnd = verbAt - 1;
@@ -2366,6 +2655,15 @@
     for (let k = pos - 1; k > pos - 1 - reach; k--) if (k >= 0 && markers.has(firstSyllable(words[k]))) return true;
     return false;
   }
+  /* Một trong reach từ đứng ngay trước mở đầu hay kết thúc bằng tiếng trong markers: "chứ không | phải", "em nghĩ | nên". */
+  function closeBy(words, pos, reach, markers) {
+    for (let k = pos - 1; k > pos - 1 - reach && k >= 0; k--) {
+      const parts = words[k].split(' ');
+      if (markers.has(parts[0]) || markers.has(parts[parts.length - 1])) return true;
+    }
+    return false;
+  }
+  function negated(words, pos, reach) { return closeBy(words, pos, reach, NEGATIONS); }
   /* "chưa có ai <làm>", "không ai <làm>": chưa có người nhận việc. */
   function nobody(words, pos) {
     if (pos < 2 || words[pos - 1] !== 'ai') return false;
@@ -2379,13 +2677,64 @@
     while (end > 0 && CLOSERS.has(text.charAt(end - 1))) end--;
     if (end > 0 && text.charAt(end - 1) === '?') return true;
     const words = sentence.words;
-    const n = words.length;
+    let n = words.length;
     if (n === 0) return false;
     if (matchAt(words, 0, QUESTION_STARTS) > 0) return true;
+    while (n > 1 && ADDRESSED.has(words[n - 1])) n -= 1;   // "... chưa ạ", "... được không anh"
     for (let i = Math.max(0, n - 3); i < n; i++) {
       const size = matchAt(words, i, QUESTION_ENDS);
       if (size > 0 && i + size === n) return true;
     }
+    return false;
+  }
+  /* Hỏi mà là nhờ: "trâm soạn giùm chị ... được hông em"; hay câu hỏi nằm trong việc: "bình hỏi xem họ có nhận bốn mươi mâm không". */
+  function asksForWork(text) {
+    const low = bareWords(text).filter((w) => w);
+    let n = low.length;
+    while (n > 1 && ADDRESSED.has(low[n - 1])) n -= 1;
+    for (let i = Math.max(0, n - 3); i < n; i++) {
+      const size = matchAt(low, i, FAVOR_QUESTIONS);
+      if (size > 0 && i + size === n) return true;
+    }
+    return findPhrase(low, EMBEDDED_QUESTIONS) > 0;
+  }
+  function settleVerb(low, i) {
+    return SETTLE_VERBS.has(low[i]) || (low[i] === 'đi' && TRAVEL_BY.has(low[i + 1]));
+  }
+  /* Chốt mà không nói "chốt": "thôi chủ nhật này không tăng ca nữa", "vậy lấy phương án hai luôn nha", "là thông qua từ tháng mười". */
+  function settles(text) {
+    const low = bareWords(text).filter((w) => w);
+    const n = low.length;
+    if (n < 5 || findPhrase(low, SETTLE_LATER) >= 0) return false;
+    if (findPhrase(low, SETTLE_MARKS) >= 0) return true;
+    let at = matchAt(low, 0, SETTLE_OPEN);
+    if (at === 0) return false;
+    const enough = low.slice(0, at).includes('thôi');
+    let size = at + 1 < n && low[at] === 'từ' ? 1 + dueAt(low, at + 1) : 1;
+    let since = size > 1;   // "vậy từ mùng một mình cho nhận phòng sớm": quy định mới
+    if (!since) {
+      size = dueAt(low, at);
+      since = size > 0 && low[at] === 'từ';
+    }
+    at += size;
+    if (low[at] === 'thì') at += 1;
+    for (let i = at; i < n; i++) {
+      if (low[i] === 'khỏi') return true;   // "khỏi mướn", "không ký tiếp với bên ấy nữa"
+      if ((low[i] === 'không' || low[i] === 'hông' || low[i] === 'thôi') && low.includes('nữa', i)) return true;
+    }
+    size = matchAt(low, at, SETTLE_SUBJECTS);
+    if (size === 0 && (low[at + 1] === 'mình' || low[at + 1] === 'ta') && !ASKERS.has(low[at])) size = 2;   // "làng ta", "quán mình"
+    at += size;
+    const last = low[n - 1];
+    if (size === 0 && at < n && !settleVerb(low, at) && !ASKERS.has(low[at]) && !THIRD_PERSON.has(low[at]) && ASSIGN_SOFT.has(last)) {
+      for (let i = at + 1; i < Math.min(at + 5, n); i++) {   // "thôi | trang nhất | dành cho vụ cháy nhé"
+        if (low[i] === 'rồi') break;
+        if (settleVerb(low, i)) return true;
+      }
+    }
+    if (at >= n || !settleVerb(low, at)) return false;
+    if (enough || since || ASSIGN_SOFT.has(last) || SETTLED_ENDS.has(last)) return true;
+    for (let i = at; i < n - 1; i++) if (low[i] === 'luôn' && (ASSIGN_SOFT.has(low[i + 1]) || low[i + 1] === 'đi')) return true;
     return false;
   }
   function isDecision(sentence) {
@@ -2394,7 +2743,7 @@
     const n = words.length;
     for (let i = 0; i < n; i++) {
       const size = matchAt(words, i, DECISION);
-      if (size === 0 || preceded(words, i, 2, NEGATIONS)) continue;
+      if (size === 0 || negated(words, i, 2)) continue;
       // "cần giám đốc phê duyệt", "sẽ quyết định sau": việc còn treo, chưa phải quyết định
       if (preceded(words, i, 1, PENDING_NEAR) || preceded(words, i, 3, PENDING_FAR)) continue;
       // "em đồng ý với chị Lan": tán thành một người, không chốt việc gì
@@ -2402,6 +2751,16 @@
       return true;
     }
     return false;
+  }
+  /* Sau "phải" có việc để làm không: 2 có ("phải gửi lại"), 1 không rõ ("phải chịu"), 0 chỉ là con số ("phải tám chục đứa"). */
+  function mustDo(words, i) {
+    const n = words.length;
+    if (i < n && (COUNTS.has(firstSyllable(words[i])) || /^[0-9]/.test(words[i]))) return 0;
+    if (i < n && WAIT_WORDS.has(firstSyllable(words[i]))) return 1;
+    for (let k = i; k < Math.min(i + 4, n); k++) {
+      if (matchAt(words, k, ASSIGN_VERBS_SEG) > 0 || (matchAt(words, k, ACTION_WEAK) > 0 && !MODAL_WORDS.has(words[k]))) return 2;
+    }
+    return 1;
   }
   /* [số từ gợi ý mạnh, số từ gợi ý yếu khác nhau] không bị phủ định. */
   function actionStrength(words) {
@@ -2414,7 +2773,10 @@
       let kind = 2;
       if (size === 0) { size = matchAt(words, i, ACTION_WEAK); kind = 1; }
       if (size === 0) { i += 1; continue; }
-      if (!preceded(words, i, 1, NEGATIONS) && !preceded(words, i, 1, DONE_MARKERS) && !nobody(words, i)) {
+      if (kind === 2 && (words[i] === 'phải' || words[i] === 'cần phải')) kind = mustDo(words, i + size);   // "phải gửi báo giá" là việc; "phải chịu", "phải tám chục đứa" thì không
+      if (words[i] === 'nên' && (SPEAKERS.has(words[i + 1]) || THIRD_PERSON.has(words[i + 1]) || HONORIFICS.has(words[i + 1]))) kind = 0;   // "... nên tôi không nghe thấy": cho nên
+      if (words[i] === 'nên' && closeBy(words, i, 2, THINK_WORDS)) kind = 0;   // "em nghĩ nên bỏ phần báo cáo": góp ý
+      if (kind > 0 && !negated(words, i, 1) && !preceded(words, i, 1, DONE_MARKERS) && !nobody(words, i)) {
         if (kind === 2) strong += 1;
         else weak.add(words.slice(i, i + size).join(' '));
       }
@@ -2466,8 +2828,12 @@
       s.owner = '';
       s.due = '';
       s.parts = [];
-      if (s.question || s.greeting || s.ntok < 4) continue;
-      let [who, whoKind, , whoSure] = spokenAssignment(s.text, participants);
+      if (s.greeting || s.ntok < 4 || (s.question && !asksForWork(s.text))) continue;
+      let [who, whoKind, at, whoSure] = spokenAssignment(s.text, participants);
+      if (s.question) {
+        if (!whoSure) continue;
+        s.question = false;   // "trâm soạn giùm chị mấy câu trả lời được không em": nhờ, không phải hỏi
+      }
       let pieces = [];
       if (!who) {   // lời giao việc nằm sau một câu khác nói liền
         pieces = splitAssignments(s.text, participants);
@@ -2477,6 +2843,9 @@
           whoSure = true;
         }
       }
+      if (whoSure && !pieces.length && s.decision && findPhrase(bareWords(s.text), DECISION_PLAIN) >= at) {
+        s.decision = false;   // "chị hiền gọi khách chốt số phòng": việc được giao, không phải quyết định
+      }
       if (whoSure) { assigned += 1; known.add(last(who)); }
       const strength = actionStrength(s.words);
       if (strength[0] === 0 && strength[1] === 0 && !whoSure) {
@@ -2485,9 +2854,14 @@
       }
       let located = locateOwner(s.text, participants);
       if (pieces.length && !located[2]) located = [who, whoKind, true];
-      if (!(strength[0] > 0 || strength[1] >= 2 || located[2])) {
-        if (who) loose.push([s, who, whoKind]);
-      } else {
+      const firm = strength[0] > 0 || strength[1] >= 2 || located[2];
+      if (!firm && who) loose.push([s, who, whoKind]);
+      if (!located[2] && !who) {
+        const low = bareWords(s.text);
+        const due = findDue(s.text);
+        if (isOver(low) || (pastAt(low, due) >= 0 && !isMarked(due))) continue;   // "hồi tôi còn ở công ty cũ có lần ... phải trả về hết"
+      }
+      if (firm) {
         if (!located[0] && who) located = [who, whoKind, true];
         s.action = true;
         s.owner = located[0];
@@ -2511,6 +2885,16 @@
       s.due = findDue(s.text);
       s.parts = splitAssignments(s.text, participants);
       if (whoKind === 'name') for (const bare of bareParts(who)) if (!HONORIFICS.has(bare)) names.add(bare);
+    }
+    if (meeting) {   // trong bài nói, "để mình giới thiệu", "thôi không nói nữa" chẳng phải việc hay quyết định
+      for (const s of sentences) {
+        if (s.action || s.question || s.greeting || s.ntok < 4) continue;
+        if (!s.decision && settles(s.text)) s.decision = true;
+        else if (selfAssignment(s.text)[0] >= 0) {
+          s.action = true;
+          s.due = findDue(s.text);
+        }
+      }
     }
     return names;
   }
@@ -2598,12 +2982,12 @@
   /* Rút câu giao việc thành đầu việc: bỏ "<ai> sẽ/cần/phải" ở đầu, cụm "giao cho <ai>" và hạn chót ở cuối
      (người phụ trách và hạn đã có cột riêng). */
   /* Bỏ lời nhờ ở cuối: "gửi lại file | giúp anh nhé", "đặt thêm sữa | giùm chị". */
-  function cutFavor(low, start, from) {
+  function cutFavor(low, start, from, least) {
     let end = from;
-    while (end - start > 2) {
+    while (end - start > least) {
       const last = low[end - 1];
-      if (ASSIGN_FAVOR.has(last) || ASSIGN_ENDINGS.has(last) || TRAIL_WORDS.has(last)) end -= 1;
-      else if (ASKERS.has(last) && ASSIGN_FAVOR.has(low[end - 2])) end -= 2;
+      if (ASSIGN_FAVOR.has(last) || ASSIGN_ENDINGS.has(last) || TRAIL_WORDS.has(last) || last === 'với') end -= 1;   // "trang trí hộ cháu cái phòng cưới | với"
+      else if (ASKERS.has(last) && (ASSIGN_FAVOR.has(low[end - 2]) || ASSIGN_SOFT.has(low[end - 2]))) end -= 2;   // "giùm chị", "nha chị"
       else break;
     }
     return end;
@@ -2612,8 +2996,18 @@
      "việc sơn tủ để bác thắng lo" -> "Sơn tủ". Trả '' nếu không ghép được. */
   function joinTopic(topic, body, due) {
     const low = body.map((w) => stripPunct(w).toLowerCase());
-    const head = topic.map((w) => stripPunct(w).toLowerCase());
-    if (!head.length || TOPIC_BLANK.has(head.join(' ')) || due.toLowerCase().includes(head.join(' '))) return body.length >= 2 ? body.join(' ') : '';
+    let head = topic.map((w) => stripPunct(w).toLowerCase());
+    const parts = bareParts(due);
+    const from = head.length - parts.length;
+    if (parts.length && from >= 2 && parts.every((part, k) => head[from + k] === part)) {   // "báo cáo thuế hạn là ngày ba mươi | hằng làm nhé"
+      let keep = from;
+      while (keep > 1 && (DUE_PREPOSITIONS.has(head[keep - 1]) || DUE_TAIL.has(head[keep - 1]))) keep -= 1;
+      topic = topic.slice(0, keep);
+      head = head.slice(0, keep);
+    }
+    if (!head.length || TOPIC_BLANK.has(head.join(' ')) || due.toLowerCase().includes(head.join(' ')) || AS_FOLLOWS.has(head.slice(-2).join(' '))) {
+      return body.length >= 2 ? body.join(' ') : '';
+    }
     const kept = TASK_LEADS.has(head[0]) && head.length > 2 ? topic.slice(1) : topic;
     const size = low.length ? matchAt(low, 0, ASSIGN_HANDOVER) : 0;
     if (size === low.length || (low.length === 1 && ['làm', 'xử', 'nhận'].includes(low[0])) || low.join(' ') === 'xử lý') return kept.join(' ');
@@ -2645,10 +3039,18 @@
         }
       }
     }
-    let topic = [], spoken = false;
+    let topic = [], gap = [0, 0], spoken = false;
     if (owner && start === 0) {
-      const [who, , at, , span] = spokenAssignment(cleaned, [owner], true);   // "bình ơi em phụ trách ...", "còn anh tuấn thì gọi ..."
+      const [who, , at, , span, aside] = spokenAssignment(cleaned, [owner], true);   // "bình ơi em phụ trách ...", "còn anh tuấn thì gọi ..."
       if (who && bareParts(who).join(' ') === ownerParts.join(' ')) {
+        start = at;
+        spoken = true;
+        topic = words.slice(span[0], span[1]);
+        gap = aside;
+      }
+    } else if (!owner) {
+      const [at, span] = selfAssignment(cleaned);   // "hồ sơ nghiệm thu thì tui ráng làm cho xong"
+      if (at >= 0) {
         start = at;
         spoken = true;
         topic = words.slice(span[0], span[1]);
@@ -2661,7 +3063,10 @@
         if (modal > 0) start = j + modal;
       }
     }
-    let end = cutFavor(low, start, n);
+    let stop = gap[1] > 0 ? n : requestEnd(low, true);
+    // "tin xăng dầu là phần của ban kinh tế nhé | có giá mới thì đẩy lên": lời giao việc đã hết trước chỗ này
+    stop = stop <= start ? (topic.length ? start : n) : Math.min(n, Math.max(start + 2, stop));
+    let end = cutFavor(low, start, stop, 2);
     if (due) {
       const parts = bareParts(due);
       const size = parts.length;
@@ -2672,14 +3077,27 @@
         for (let k = 0; k < size; k++) if (low[end - size + k] !== parts[k]) { ok = false; break; }
         if (ok) {
           end -= size;
-          while (end - 1 > start + 1 && (DUE_PREPOSITIONS.has(low[end - 1]) || DUE_TAIL.has(low[end - 1]))
-                 && !COMPOUNDS.has(low[end - 2] + ' ' + low[end - 1])) end -= 1;
+          while (end - 1 > start + 1) {   // "... quà tặng nhé hạn là", "... chậm nhất vào", "... hạn chót là"
+            if (end - 2 > start + 1 && low[end - 2] === 'hạn' && (low[end - 1] === 'chót' || low[end - 1] === 'cuối')) end -= 2;
+            else if ((DUE_PREPOSITIONS.has(low[end - 1]) || DUE_TAIL.has(low[end - 1])) && !COMPOUNDS.has(low[end - 2] + ' ' + low[end - 1])) end -= 1;
+            else break;
+          }
         }
       }
     }
     if (spoken) {
-      end = cutFavor(low, start, end);
-      const joined = joinTopic(topic, words.slice(start, end), due);
+      for (let size = gap[1] === 0 ? ownerParts.length : 0; size > 0; size--) {   // gọi lại tên ở cuối: "anh lành tập huấn giùm tui nghen | anh lành"
+        const before = end - size - 1;
+        if (before > start && ownerParts.slice(ownerParts.length - size).every((part, k) => low[end - size + k] === part)
+            && (ASSIGN_SOFT.has(low[before]) || ASSIGN_FAVOR.has(low[before]) || TRAIL_WORDS.has(low[before]))) { end -= size; break; }
+      }
+      const least = topic.length ? 1 : 2;   // "ghế với đèn dây thì đội hậu cần lo | nha"
+      end = cutFavor(low, start, end, least);
+      let body = words.slice(start, end);
+      if (gap[1] > 0) {   // "in lại nhãn cho tôi nhé | nhung |": bỏ chỗ gọi tên
+        body = words.slice(start, cutFavor(low, start, Math.min(gap[0], end), least)).concat(gap[1] < end ? words.slice(gap[1], end) : []);
+      }
+      const joined = joinTopic(topic, body, due);
       if (joined) return truncate(capitalizeFirst(stripTerminal(joined)), ITEM_CHARS);
     }
     if (ownerParts.length && start === 0) {
@@ -3112,11 +3530,12 @@
   }
   /* "Chúng ta thống nhất giảm giá" là quyết định; "cái khâu duyệt bản thảo", "quyết định của biên tập viên" chỉ là nhắc tới. */
   function firmDecision(sentence) {
+    if (settles(sentence.text)) return true;
     const words = sentence.words;
     const n = words.length;
     for (let i = 0; i < n; i++) {
       const size = matchAt(words, i, DECISION);
-      if (size === 0 || preceded(words, i, 2, NEGATIONS)) continue;
+      if (size === 0 || negated(words, i, 2)) continue;
       if (i > 0 && NOUN_BEFORE.has(words[i - 1])) continue;
       if (i + size >= n || AFTER_LOOSE.has(firstSyllable(words[i + size]))) continue;
       if (preceded(words, i, 3, NOT_YET)) continue;

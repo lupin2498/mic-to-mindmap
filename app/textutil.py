@@ -278,11 +278,11 @@ def build_index(phrases: list[list[str]]) -> dict[str, list[list[str]]]:
 
 
 def match_at(words: list[str], i: int, index: dict[str, list[list[str]]]) -> int:
-    """Số từ của cụm dài nhất trong index khớp tại vị trí i (0 nếu không có)."""
-    bucket = index.get(words[i])
+    """Số từ của cụm dài nhất trong index khớp tại vị trí i (0 nếu không có, hay i đã quá cuối câu)."""
+    n = len(words)
+    bucket = index.get(words[i]) if i < n else None
     if not bucket:
         return 0
-    n = len(words)
     for parts in bucket:
         size = len(parts)
         if i + size > n:

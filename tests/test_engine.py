@@ -201,6 +201,7 @@ def test_delegated_owner_comes_after_the_cue():
         ("giao cho anh hùng tìm mặt bằng trước ngày 20 tháng 10.", [], "anh Hùng", "Tìm mặt bằng"),
         ("Phân công chị Lan lên kế hoạch quảng cáo tiktok.", [], "chị Lan", "Lên kế hoạch quảng cáo tiktok"),
         ("giao cho anh An chuẩn bị slide.", ["An"], "An", "Chuẩn bị slide"),
+        ("giao cho chị kế toán tổng hợp chi phí.", [], "chị kế toán", "Tổng hợp chi phí"),   # gọi theo chức danh
         ("The vendor follow-up is assigned to Bob by Friday.", [], "Bob", "The vendor follow-up"),
         # không đủ chắc thì giữ nguyên câu, không đoán
         ("Việc này giao cho Bình.", [], "Bình", "Việc này giao cho Bình"),
@@ -216,7 +217,6 @@ def test_delegated_owner_comes_after_the_cue():
                                    ("Giao cho chi nhánh Hà Nội xử lý đơn hàng tồn.", ["Chi"]),
                                    ("giao cho các bạn làm bài tập trang 45.", []),
                                    ("giao cho bạn nào rảnh thì làm báo cáo tuần.", []),
-                                   ("giao cho chị kế toán tổng hợp chi phí.", []),
                                    ("Phí giao dịch qua ví điện tử khoảng 2%.", [])]:
         assert find_owner(sentence, participants) == "", sentence
     result = _run("vi_delegate")

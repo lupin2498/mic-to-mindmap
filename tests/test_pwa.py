@@ -98,8 +98,9 @@ def test_pwa_build_is_standalone_offline_and_relative(node, tmp_path):
     assert "asr/ort/ort-wasm-simd-threaded.wasm" in heavy and "asr/model.json" not in heavy
     assert precache == ["./"] + [name for name in shipped if name not in heavy], \
         "service worker phải lưu sẵn mọi tệp của ứng dụng (và chỉ những tệp đó)"
-    # tính theo dung lượng thật sự phải tải: GitHub Pages nén gzip các tệp chữ
-    assert sum(len(gzip.compress((out / name).read_bytes(), 6)) for name in precache[1:]) < 230_000, "phần tải ngay khi mở lần đầu phải nhẹ"
+    # tính theo dung lượng thật sự phải tải: GitHub Pages nén gzip các tệp chữ. Mức trần chỉ để chặn việc lỡ tay đưa tệp nặng vào phần
+    # tải đầu tiên; 01/01/2027 nâng từ 230 lên 250 KB vì luật hiểu lời giao việc nói miệng làm bộ máy dài thêm (209 -> 236 KB)
+    assert sum(len(gzip.compress((out / name).read_bytes(), 6)) for name in precache[1:]) < 250_000, "phần tải ngay khi mở lần đầu phải nhẹ"
     assert "key.startsWith('m2m-')" in sw and "const CACHE_PREFIX = 'm2masr-';" in (out / "asr" / "asr-worker.js").read_text(encoding="utf-8"), \
         "cập nhật ứng dụng không được xóa mô hình đã tải"
     # dựng lại y nguyên: cùng phiên bản; đổi nội dung: phiên bản khác (trình duyệt mới tải bản mới về)
