@@ -406,6 +406,7 @@
     const sentence = speech.formatUtterance(text);
     if (!sentence) return false;
     state.live.finals.push([sentence, Number(gap) || 0]);
+    if (isRecording() || rec.stopping) saveDraft(liveText(), elapsed());
     state.live.interim = '';
     renderLive();
     scheduleLiveAnalysis();
@@ -455,7 +456,49 @@
     // văn bản càng dài càng thưa nhịp cập nhật để không tốn pin
     liveTimer = setTimeout(runLiveAnalysis, Math.min(8000, 900 + wordCount(liveText()) * 2));
   }
+  // ------------------------------------------------ bản ghi đang dở
+  // Điện thoại tắt hẳn ứng dụng khi thiếu bộ nhớ, hết pin...: chữ đã nhận dạng được cất lại theo từng câu, mở lại thì còn.
+  // Khóa (Web Locks) tự nhả khi trang chết, nhờ vậy thẻ thứ hai không lấy nhầm bản của thẻ đang ghi.
+  const DRAFT = 'm2m.dang-ghi';
+  let draftHold = null;
+  function holdDraft() {
+    if (draftHold) return;
+    const hold = draftHold = {};
+    const until = new Promise((done) => { hold.release = done; });
+    if (navigator.locks) navigator.locks.request(DRAFT, () => until).catch(() => {});
+  }
+  function saveDraft(text, duration) {
+    if (!text) return;
+    holdDraft();
+    try {
+      localStorage.setItem(DRAFT, JSON.stringify({ text, duration: Math.round(duration || 0), title: $('#meeting-title').value, participants: $('#meeting-participants').value }));
+    } catch (_) { /* hết chỗ hoặc bị chặn: vẫn ghi tiếp, chỉ không khôi phục được */ }
+  }
+  function clearDraft() {
+    if (!draftHold) return;          // bản dở (nếu có) là của thẻ khác
+    draftHold.release();
+    draftHold = null;
+    try { localStorage.removeItem(DRAFT); } catch (_) { /* không có gì để xóa */ }
+  }
+  function restoreDraft(tries) {
+    const take = () => {
+      let draft = null;
+      try { draft = JSON.parse(localStorage.getItem(DRAFT)); } catch (_) { /* hỏng thì bỏ qua */ }
+      if (!draft || typeof draft.text !== 'string' || !draft.text.trim()) return;
+      if (state.capture || isRecording() || rec.starting || rec.stopping || fileJob) return;
+      if (!$('#meeting-title').value) $('#meeting-title').value = String(draft.title || '');
+      if (!$('#meeting-participants').value) $('#meeting-participants').value = String(draft.participants || '');
+      setCapture({ blob: null, ext: '', duration: Number(draft.duration) || 0, text: draft.text });
+      $('#rec-state').textContent = 'Lần ghi trước bị ngắt giữa chừng, phần văn bản đã nhận dạng vẫn còn. Nhấn "Tóm tắt & vẽ sơ đồ tư duy" để xử lý.';
+    };
+    if (!navigator.locks) { take(); return; }
+    navigator.locks.request(DRAFT, { ifAvailable: true }, (lock) => {
+      if (lock) take();
+      else if (tries > 1) setTimeout(() => restoreDraft(tries - 1), 800);    // trang vừa đóng có thể chưa kịp nhả khóa
+    }).catch(() => {});
+  }
   function resetLive() {
+    clearDraft();
     clearTimeout(liveTimer);
     liveTimer = null;
     liveShown = '';
@@ -756,6 +799,7 @@
   }
   function setCapture(capture) {
     state.capture = capture;
+    if (capture.source !== 'file') saveDraft(capture.text, capture.duration);
     const audio = $('#audio-preview');
     if (capture.blob) {
       audio.hidden = false;
@@ -1035,6 +1079,7 @@
         }
       }
       if (!audioSaved) await api.put(`/api/meetings/${meeting.id}/transcript`, { transcript: capture.text, source: textSource });
+      clearDraft();           // văn bản đã nằm trong cuộc họp
       await api.post(`/api/meetings/${meeting.id}/process`, { transcribe: audioSaved });
       setProgress('Đang xử lý…');
       await loadMeetings();
@@ -1500,5 +1545,6 @@
   if (asr) asr.check();      // đã tải bộ nhận dạng chưa, nặng bao nhiêu
   loadHealth();
   loadMeetings().catch((err) => toast(err.message, true));
+  restoreDraft(3);
   if (!LOCAL) setInterval(loadHealth, 30000);
 })();

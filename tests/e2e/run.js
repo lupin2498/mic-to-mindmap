@@ -1223,6 +1223,38 @@ step('doc-lap-khoi-dong: bản đóng gói tự chạy trên máy, không cần 
   eq(page.apiCalls, [], 'lời gọi API qua mạng');
 });
 
+step('doc-lap-ghi-do-dang: app bị tắt hẳn giữa lúc ghi thì mở lại vẫn còn phần văn bản đã nhận dạng', async (ctx) => {
+  const first = ctx.page = await open(WWW + '/', PHONE, { speech: 'native' });
+  await first.fill('#meeting-title', 'Họp bị ngắt');
+  await first.tap('#btn-record');
+  await until(async () => (await recState(first)) === 'Đang ghi và chuyển thành văn bản…', 'bắt đầu ghi');
+  for (const sentence of SPOKEN.slice(0, 4)) await nativeSay(first, sentence);
+  const spoken = (await first.textContent('#live-transcript')).trim();
+  // thẻ thứ hai mở trong lúc thẻ kia đang ghi: không được lấy bản đang ghi
+  const other = await first.context().newPage();
+  await other.goto(WWW + '/');
+  await other.waitForSelector('#btn-new-meeting');
+  await other.waitForTimeout(2600);
+  assert(!(await other.isVisible('#preview')), 'thẻ thứ hai không lấy nhầm bản của thẻ đang ghi');
+  await other.close();
+  // tắt hẳn: trang mất ngay, không kịp chạy gì thêm
+  await first.close();
+  const page = ctx.page = await first.context().newPage();
+  page.errors = [];
+  page.on('pageerror', (err) => page.errors.push(`pageerror: ${err.message}`));
+  await page.goto(WWW + '/');
+  await page.waitForSelector('#preview:not([hidden])', { timeout: 5000 });
+  assert((await recState(page)).includes('Lần ghi trước bị ngắt giữa chừng'), 'báo rõ đây là bản ghi dở');
+  eq(await page.inputValue('#meeting-title'), 'Họp bị ngắt', 'còn cả tiêu đề đã đặt');
+  await page.tap('#btn-process');
+  await waitResult(page, 'Họp bị ngắt');
+  eq((await page.inputValue('#edit-transcript')).replace(/\s+/g, ' ').trim(), spoken.replace(/\s+/g, ' '), 'đủ phần đã nói');
+  // đã thành cuộc họp rồi thì lần mở sau không hiện lại
+  await page.reload();
+  await page.waitForSelector('#btn-new-meeting');
+  await page.waitForTimeout(600);
+  assert(!(await page.isVisible('#preview')), 'không khôi phục lại bản đã xử lý');
+});
 step('doc-lap-ghi-am: điện thoại nói → văn bản → tóm tắt → sơ đồ tư duy bằng nhận dạng của máy, không mở micro lần hai', async (ctx) => {
   const page = ctx.page = await open(null, PHONE, { speech: 'native' });
   await countMic(page);
