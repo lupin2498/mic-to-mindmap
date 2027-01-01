@@ -2259,6 +2259,38 @@ step('pwa-chuyen-sang-may: máy khác: dịch vụ nhận dạng của trình du
   assert(/ngay trên máy này/.test(await page.textContent('#stt-line')), 'từ giờ dùng luôn bộ nhận dạng trong trang');
 });
 
+step('pwa-chuyen-sang-may-huy: bỏ bản ghi lúc còn chờ quyền micro để chuyển sang bộ nhận dạng trong trang thì micro không bật ngầm', async (ctx) => {
+  served.offline = false;
+  const page = ctx.page = await open(null, PHONE, { userAgent: ANDROID_UA });
+  await micPlays(page, 'speech.mp3');
+  await page.addInitScript(() => {       // hộp xin quyền micro còn mở: chỉ trả lời khi bài test cho phép
+    const orig = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    window.__asked = 0;
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      window.__asked += 1;
+      if (window.__asked === 1) await new Promise((resolve) => { window.__allow = resolve; });
+      return orig(constraints);
+    };
+  });
+  await page.goto(PWA);
+  await page.waitForSelector('#btn-new-meeting');
+  await until(() => page.evaluate(() => document.querySelector('#badge-whisper').textContent === 'Giọng nói: nhận dạng trực tiếp'), 'mặc định dùng dịch vụ của trình duyệt');
+  await page.tap('#btn-record');
+  await until(() => page.evaluate(() => !!window.__sr.active), 'Web Speech chạy');
+  await page.evaluate(() => window.__srError('service-not-allowed'));
+  await until(() => page.evaluate(() => window.__asked === 1), 'đang chờ quyền micro cho bộ nhận dạng trong trang');
+  await page.tap('#btn-new-meeting');
+  await page.evaluate(() => window.__allow());
+  await until(() => page.evaluate(() => window.__mic.tracks.length === 1), 'micro được cấp sau khi đã bỏ bản ghi');
+  await page.waitForTimeout(500);
+  eq(await page.evaluate(() => window.__mic.tracks.map((t) => t.readyState)), ['ended'], 'bỏ bản ghi rồi thì micro phải tắt');
+  await page.tap('#btn-record');
+  await until(async () => (await page.textContent('#live-transcript')).includes(TONES[0]), 'ghi lại vẫn ra chữ', 25000);
+  await page.tap('#btn-stop');
+  await until(() => page.evaluate(() => document.querySelector('#tab-result').classList.contains('active') && !document.querySelector('#result-body').hidden), 'ra kết quả', 15000);
+  eq(await page.evaluate(() => window.__mic.tracks.every((t) => t.readyState === 'ended')), true, 'tắt micro sau khi dừng');
+});
+
 step('iphone-mo-hinh-that: mô hình đi kèm ứng dụng nghe đúng giọng người thật, chia đúng câu', async (ctx) => {
   const page = ctx.page = await openIphone();
   served.real = true;
