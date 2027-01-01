@@ -385,6 +385,7 @@ _NUMBERED = _phrases("topic_numbered")
 _ORDINALS = _phrases("topic_ordinals")
 _NUMBERS = _phrases("topic_numbers")
 SOFT_LEAD = set(DATA["topic_soft_lead"])
+CUE_HOLD = set(DATA["cue_hold"])
 _YEAR_WORDS = {"nay", "ngoái", "sau", "trước", "tới", "học", "mới", "đó", "ấy", "này"}
 
 
@@ -558,7 +559,8 @@ def _split_at_cue(sentence: str, words: list[str], bare: list[str]) -> list[str]
     parts: list[str] = []
     begin = 0
     for i in range(CUE_LEFT, n - 3):
-        if starts[i] and i - begin >= CUE_LEFT:
+        # "ca đêm tạm chuyển sang khu lắp ráp": "chuyển sang" là việc đang nói, không phải lời dẫn sang ý khác
+        if starts[i] and i - begin >= CUE_LEFT and bare[i - 1] not in CUE_HOLD:
             parts.append(" ".join(words[begin:i]))
             begin = i
     parts.append(" ".join(words[begin:]))
@@ -847,7 +849,7 @@ class Sentence:
     """Một câu kèm các dạng tách từ dùng lại nhiều lần."""
 
     __slots__ = ("idx", "text", "cased", "tokens", "words", "flags", "content", "cset", "ntok", "score",
-                 "question", "greeting", "decision", "action", "owner", "due", "has_number", "repeat", "gap")
+                 "question", "greeting", "decision", "action", "owner", "due", "parts", "has_number", "repeat", "gap")
 
     def __init__(self, idx: int, text: str, gap: int = 0):
         self.idx = idx
@@ -866,6 +868,7 @@ class Sentence:
         self.action = False
         self.owner = ""
         self.due = ""
+        self.parts = []             # câu giao nhiều việc: [(đoạn câu, người, hạn)]; một việc thì để trống
         self.has_number = False
         self.repeat = False
 

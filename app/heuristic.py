@@ -90,6 +90,24 @@ STUTTER = set(DATA["stutter_words"])
 DUE_PREPOSITIONS = set(DATA["due_prepositions"])
 DELEGATION_FILLERS = set(DATA["delegation_fillers"])
 TASK_LEADS = set(DATA["task_leads"])
+GIVEN_NAMES = set(DATA["given_names"])
+HONOR_NAMES = set(DATA["honor_names"])
+ASSIGN_LEADS = set(DATA["assign_leads"])
+_ASSIGN_LEADS = _plain_index("assign_leads")
+_ASSIGN_FILLERS = _plain_index("assign_fillers")
+_ASSIGN_HANDOVER = _plain_index("assign_handover")
+_ASSIGN_VERBS = _plain_index("assign_verbs")
+_ASSIGN_PAST = _plain_index("assign_past")
+ASSIGN_ENDINGS = set(DATA["assign_endings"])
+ASSIGN_NOT_BEFORE = set(DATA["assign_not_before"])
+DUE_TAIL = set(DATA["due_tail"])
+TRAIL_WORDS = set(DATA["trail_particles"])
+_DECISION_PAST = _plain_index("decision_past")
+_DECISION_OTHERS = _plain_index("decision_others")
+_DECISION_PLAIN = _plain_index("decision_cues")
+DECISION_NOW = set(DATA["decision_now"])
+# người được gọi tên rồi giao việc: "bình ơi em...", không phải người nói tự xưng "chị lan ơi em..."
+_CALLED_PRONOUNS = {"em", "bạn", "cậu", "con", "cháu"}
 
 _DUE_RE = DUE_RE
 # từ đứng ngay trước cụm thời gian cho biết đó là hạn chót ("hạn là cuối tuần", "chậm nhất thứ sáu")
@@ -101,6 +119,7 @@ _CLOSERS = "\"'”’)]»"
 
 MAX_SUMMARY = 12
 MAX_DECISIONS = 6
+MAX_ACTIONS = 12     # cuộc họp giao nhiều việc: không cắt bớt việc đã rõ người hoặc hạn
 SUMMARY_CHARS = 180
 ITEM_CHARS = 160
 LEAF_CHARS = 80
@@ -309,11 +328,152 @@ def _delegation_span(low: list[str], end: int, owner_parts: list[str]) -> tuple[
     return -1, -1
 
 
+def _spoken_name(bare: list[str], low: list[str], i: int, honor: int, participants: list[str]) -> tuple[int, str, str]:
+    """Tên người hay bộ phận đứng ở vị trí i: (số từ, nhãn, loại); không có thì (0, "", ""). Bộ nhận dạng viết tên bằng chữ
+    thường nên phải nhận bằng danh sách tên gọi, không dựa vào chữ hoa."""
+    n = len(low)
+    size, label = 0, ""
+    for name in participants:
+        parts = _name_parts(name)
+        for at in ((honor, i) if honor >= 0 else (i,)):
+            if at + len(parts) > i and at + len(parts) - i > size and low[at:at + len(parts)] == parts:
+                size, label = at + len(parts) - i, name
+    if size > 0:
+        return size, label, "participant"
+    prefix = bare[honor] + " " if honor >= 0 else ""
+    for size in (2, 1):
+        if i + size > n:
+            continue
+        ok = low[i] in GIVEN_NAMES or (honor >= 0 and low[i] in HONOR_NAMES) or (i + 1 < n and low[i + 1] == "ơi")
+        if size == 2:
+            ok = low[i] in GIVEN_NAMES and (low[i + 1] in GIVEN_NAMES or low[i + 1] == "anh")
+        elif ok and low[i] not in GIVEN_NAMES and (low[i] in NOT_NAMES or low[i] in STOPWORDS or low[i] in HONORIFICS):
+            ok = honor >= 0 and low[i] in HONOR_NAMES
+        last = i + size - 1
+        if ok and last + 1 < n and (low[last] + " " + low[last + 1]) in COMPOUNDS:
+            ok = False   # "thành lập", "công bố": một từ hai tiếng, không phải tên người
+        if ok:
+            return size, prefix + " ".join(capitalize_first(w) for w in bare[i:i + size]), "name"
+    if honor < 0:
+        unit = match_at(low, i, _ORG_UNITS)
+        if unit > 0:
+            for more in (1, 2, 3):
+                j = i + unit + more
+                if j >= n or low[j - 1] in NOT_NAMES or low[j - 1] in HONORIFICS or low[j - 1] in STOPWORDS:
+                    break
+                k = j
+                while k < n and match_at(low, k, _ASSIGN_FILLERS) > 0:
+                    k += match_at(low, k, _ASSIGN_FILLERS)
+                if k < n and match_at(low, k, _ASSIGN_VERBS) > 0 and (low[j - 1] + " " + low[j]) not in COMPOUNDS:
+                    return unit + more, capitalize_first(" ".join(bare[i:j])), "org"
+    return 0, "", ""
+
+
+def _spoken_assignment(sentence: str, participants: list[str]) -> tuple[str, str, int, bool]:
+    """Giao việc miệng, không có từ giao việc: "lan viết lại bài trước thứ sáu", "bình ơi em liên hệ khách", "đội kho kiểm kê lại".
+    Trả (người nhận, loại, vị trí việc bắt đầu, chắc chắn); không phải thì ("", "", -1, False)."""
+    none = ("", "", -1, False)
+    words = ws_words(sentence)
+    n = len(words)
+    if n < 4:
+        return none
+    bare = [strip_punct(w) for w in words]
+    low = [b.lower() for b in bare]
+    i = 0
+    while i < n and match_at(low, i, _ASSIGN_LEADS) > 0:
+        i += match_at(low, i, _ASSIGN_LEADS)
+    honor = -1
+    if i < n and low[i] in HONORIFICS:
+        honor = i
+        i += 1
+    if i >= n:
+        return none
+    size, label, kind = _spoken_name(bare, low, i, honor, participants)
+    if size == 0:
+        return none
+    j = i + size
+    called = False
+    if j < n and low[j] == "ơi":
+        called = True
+        j += 1
+        if j < n and (low[j] in HONORIFICS or low[j] in _CALLED_PRONOUNS):
+            if low[j] != low[honor] if honor >= 0 else low[j] not in _CALLED_PRONOUNS:
+                return none   # "chị lan ơi em gửi rồi": người nói tự xưng
+            j += 1
+    asked = False
+    while j < n and match_at(low, j, _ASSIGN_FILLERS) > 0:
+        if low[j] not in GAP_WORDS:
+            asked = True
+        j += match_at(low, j, _ASSIGN_FILLERS)
+    if j >= n or match_at(low, j, _ASSIGN_VERBS) == 0:
+        return none
+    handover = match_at(low, j, _ASSIGN_HANDOVER)
+    if handover > 0 and j + handover < n and match_at(low, j + handover, _ASSIGN_VERBS) > 0:
+        j += handover   # "em phụ trách liên hệ nhà cung cấp": việc là "liên hệ nhà cung cấp"
+    if n - j < 2:
+        return none
+    end = n
+    while end > j and low[end - 1] in TRAIL_WORDS:
+        end -= 1
+    if low[end - 1] == "rồi" or find_phrase(low, _ASSIGN_PAST) >= 0:
+        return none   # chuyện đã xong
+    sure = called or (asked and honor >= 0) or low[n - 1] in ASSIGN_ENDINGS or find_due(sentence) != ""
+    return label, kind, j, sure
+
+
+def _split_assignments(sentence: str, participants: list[str]) -> list[tuple[str, str, str]]:
+    """Nhiều việc nói liền trong một câu: "lan viết bài trước thứ sáu | còn tuấn thì gọi cho khách". Trả [(đoạn, người, hạn)];
+    câu chỉ có một việc thì trả []."""
+    words = ws_words(sentence)
+    n = len(words)
+    low = [strip_punct(w).lower() for w in words]
+    heads = {_name_parts(name)[0] for name in participants if _name_parts(name)}
+    parts: list[tuple[str, str, str]] = []
+    begin = 0
+    owner = ""
+    for p in range(4, n - 3):
+        if p - begin < 4 or (low[p - 1] in ASSIGN_NOT_BEFORE or low[p - 1] in HONORIFICS or low[p - 1] in ASSIGN_LEADS):
+            continue
+        if low[p] not in ASSIGN_LEADS and low[p] not in HONORIFICS and low[p] not in GIVEN_NAMES and low[p] not in heads:
+            continue
+        before = " ".join(words[begin:p])
+        # tên trần không có "còn", "anh" đứng trước: chỉ tách khi việc trước đã nói trọn ("... trước thứ sáu | tuấn gọi cho khách"),
+        # kẻo "liên hệ trung | tâm kiểm định", "nhờ | tuấn kiểm tra" bị coi là hai việc
+        if low[p] not in ASSIGN_LEADS and low[p] not in HONORIFICS and low[p - 1] not in TRAIL_WORDS and low[p - 1] not in ASSIGN_ENDINGS:
+            due = find_due(before)
+            if not due or not before.lower().endswith(due.lower()):
+                continue
+        who, kind, _, _ = _spoken_assignment(" ".join(words[p:]), participants)
+        if not who or (kind == "org" and low[p] not in ASSIGN_LEADS):
+            continue
+        head, _, _ = locate_owner(before, participants)
+        if not head:
+            head = _spoken_assignment(before, participants)[0]
+        if not head:
+            continue
+        parts.append((before, head, find_due(before)))
+        begin = p
+        owner = who
+    if begin == 0:
+        return []
+    rest = " ".join(words[begin:])
+    parts.append((rest, owner, find_due(rest)))
+    return parts
+
+
 def locate_owner(sentence: str, participants: list[str]) -> tuple[str, str, bool]:
     """(người phụ trách, loại, chắc chắn).
 
     loại: "participant" (có trong danh sách người tham gia), "org" (bộ phận/nhóm), "name" (tên riêng), "" (không có).
     chắc chắn: tên đứng ngay trước động từ giao việc ("An sẽ...", "em Minh thì cần...")."""
+    named = _locate_named(sentence, participants)
+    if named[2]:
+        return named
+    who, kind, _, sure = _spoken_assignment(sentence, participants)   # giao việc bằng miệng, tên viết thường
+    return (who, kind, True) if sure else named
+
+
+def _locate_named(sentence: str, participants: list[str]) -> tuple[str, str, bool]:
     words = ws_words(sentence)
     n = len(words)
     if n == 0:
@@ -552,6 +712,9 @@ def classify(sentences: list[Sentence], participants: list[str]) -> set[str]:
             bare = strip_punct(word).lower()
             if bare:
                 names.add(bare)
+    known = {_name_parts(name)[-1] for name in participants if _name_parts(name)}   # người đã chắc là có trong cuộc họp
+    loose: list[tuple[Sentence, str, str]] = []
+    assigned = 0
     for s in sentences:
         s.question = _is_question(s)
         s.greeting = s.ntok <= 10 and find_phrase(s.words, _GREETING) >= 0
@@ -564,21 +727,47 @@ def classify(sentences: list[Sentence], participants: list[str]) -> set[str]:
         s.action = False
         s.owner = ""
         s.due = ""
+        s.parts = []
         if s.question or s.greeting or s.ntok < 4:
             continue
+        who, who_kind, _, who_sure = _spoken_assignment(s.text, participants)
+        if who_sure:
+            assigned += 1
+            known.add(_name_parts(who)[-1])
         strong, weak = _action_strength(s.words)
-        if strong == 0 and weak == 0:
+        if strong == 0 and weak == 0 and not who_sure:
+            if who:
+                loose.append((s, who, who_kind))
             continue
         owner, kind, sure = locate_owner(s.text, participants)
+        if not (strong > 0 or weak >= 2 or sure) and who:
+            loose.append((s, who, who_kind))
         if strong > 0 or weak >= 2 or sure:
+            if not owner and who:
+                owner, kind = who, who_kind
             s.action = True
             s.owner = owner
             s.due = find_due(s.text)
+            s.parts = _split_assignments(s.text, participants) if owner else []
             if kind == "name":
                 for word in ws_words(owner):
                     bare = strip_punct(word).lower()
                     if bare and bare not in HONORIFICS:
                         names.add(bare)
+    # "tuấn kiểm tra lại máy in" có thể là giao việc mà cũng có thể là lời kể: chỉ nhận khi người đó đã được giao việc chắc chắn,
+    # hoặc cả bản ghi rõ là một cuộc họp đang chia việc
+    meeting = assigned >= 2 and assigned * 25 >= len(sentences)
+    for s, who, who_kind in loose:
+        if not meeting and _name_parts(who)[-1] not in known:
+            continue
+        s.action = True
+        s.owner = who
+        s.due = find_due(s.text)
+        s.parts = _split_assignments(s.text, participants)
+        if who_kind == "name":
+            for bare in _name_parts(who):
+                if bare not in HONORIFICS:
+                    names.add(bare)
     return names
 
 
@@ -699,6 +888,10 @@ def make_task(sentence: str, owner: str, due: str) -> str:
                         if modal > 0:
                             start = j + modal
                     break
+    if owner and start == 0:
+        who, _, at, _ = _spoken_assignment(cleaned, [owner])   # "bình ơi em phụ trách ...", "còn anh tuấn thì gọi ..."
+        if who and _name_parts(who) == owner_parts:
+            start = at
     if start == 0 and n > 0:
         j = match_at(low, 0, _SUBJECTS)
         if j < n:
@@ -717,7 +910,9 @@ def make_task(sentence: str, owner: str, due: str) -> str:
                     break
             if ok:
                 end -= size
-                if end - 1 > start and low[end - 1] in DUE_PREPOSITIONS:
+                # đuôi câu còn lại sau khi bỏ hạn: "... quà tặng nhé hạn là", "... chậm nhất vào"
+                while (end - 1 > start + 1 and (low[end - 1] in DUE_PREPOSITIONS or low[end - 1] in DUE_TAIL)
+                       and (low[end - 2] + " " + low[end - 1]) not in COMPOUNDS):
                     end -= 1
     if owner_parts and start == 0:
         cue, after = _delegation_span(low, end, owner_parts)
@@ -1094,10 +1289,34 @@ _AFTER_LOOSE = {"rồi", "không", "chưa", "nhé", "nha", "nhá", "ạ", "thì"
 _NOT_YET = {"sẽ", "phải", "tự", "will"}
 
 
+def _past_decision(sentence: Sentence) -> bool:
+    """Quyết định được kể lại hay của bên khác: "quý trước mình đã chốt...", "bên đó họ quyết định...". Còn "tuần trước khách
+    phàn nàn nên mình quyết định..." là quyết định của buổi này."""
+    low = bare_words(sentence.text)
+    at = find_phrase(low, _DECISION_PLAIN)
+    past = -1
+    for i in range(at):
+        size = match_at(low, i, _DECISION_PAST)
+        if size == 0:
+            size = match_at(low, i, _DECISION_OTHERS)
+            if size > 0 and at - i - size > 1:   # "khách họ muốn giảm giá ... mình chốt": người quyết không phải "họ"
+                size = 0
+        if size > 0:
+            past = i + size
+    if past < 0:
+        return False
+    for i in range(past, at):
+        if low[i] in DECISION_NOW:
+            return False
+    return True
+
+
 def _firm_action(sentence: Sentence, item: dict) -> bool:
     """Bài giảng, bài nói chuyện đầy câu có "phải", "cần", "hoàn thành" mà chẳng giao việc cho ai. Lên sơ đồ khi có hạn, có người
     nhận, hoặc có ít nhất hai dấu hiệu giao việc."""
     if item["due"]:
+        return True
+    if _spoken_assignment(sentence.text, [item["owner"]] if item["owner"] else [])[0]:
         return True
     words = sentence.words
     strong, weak = _action_strength(words)
@@ -1207,9 +1426,18 @@ def build_mindmap(title: str, labels: dict, sentences: list[Sentence], keywords:
 
 
 # ------------------------------------------------------------------ đầu vào
+def _top_decisions(found: list[tuple[Sentence, str]], limit: int) -> list[tuple[Sentence, str]]:
+    """Quá `limit` mục thì bỏ câu kể chuyện cũ hay chỉ nhắc tới trước, không bỏ câu cuối buổi: điều chốt lại thường nói sau cùng."""
+    if len(found) <= limit:
+        return found
+    scores = [(1 if _firm_decision(s) else 0) + (0 if _past_decision(s) else 2) for s, _ in found]
+    kept = sorted(range(len(found)), key=lambda k: (-scores[k], k))[:limit]
+    return [found[k] for k in sorted(kept)]
+
+
 def extract_decisions(sentences: list[Sentence], limit: int = MAX_DECISIONS) -> list[tuple[Sentence, str]]:
     found = [(s, truncate(clean_sentence(s.text), ITEM_CHARS)) for s in sentences if s.decision]
-    return _dedupe(found, key=lambda pair: pair[1])[:limit]
+    return _top_decisions(_dedupe(found, key=lambda pair: pair[1]), limit)
 
 
 def extract_action_items(sentences: list[Sentence], limit: int = 8) -> list[tuple[Sentence, dict]]:
@@ -1217,10 +1445,27 @@ def extract_action_items(sentences: list[Sentence], limit: int = 8) -> list[tupl
     for s in sentences:
         if not s.action:
             continue
-        items.append((s, {"task": make_task(s.text, s.owner, s.due), "owner": s.owner, "due": s.due}))
+        for text, owner, due in s.parts or [(s.text, s.owner, s.due)]:
+            items.append((s, {"task": make_task(text, owner, due), "owner": owner, "due": due}))
     # việc đã rõ người và hạn xếp trước
     items.sort(key=lambda pair: -((1 if pair[1]["owner"] else 0) + (1 if pair[1]["due"] else 0)))
     return _dedupe(items, key=lambda pair: pair[1]["task"] + " | " + pair[1]["owner"])[:limit]
+
+
+def pick_items(sentences: list[Sentence]) -> tuple[list[tuple[Sentence, str]], list[tuple[Sentence, dict]]]:
+    """Quyết định và việc cần làm của cả buổi. Bài nói, bài giảng đầy "cần phải", "quyết định" nhưng không giao việc cho ai:
+    khi phần lớn mục tìm được đều mơ hồ thì chỉ giữ mục chắc chắn. Cuộc họp thì giữ cả mục mơ hồ, và không cắt bớt việc đã giao."""
+    limit = 12 if len(sentences) >= 60 else 8
+    decisions = extract_decisions(sentences, len(sentences))
+    actions = extract_action_items(sentences, len(sentences) * 4)
+    if len(sentences) >= TALK_SENTENCES:
+        decisions = [pair for pair in decisions if not _past_decision(pair[0])]
+        firm_decisions = [pair for pair in decisions if _firm_decision(pair[0])]
+        firm_actions = [pair for pair in actions if _firm_action(pair[0], pair[1])]
+        if (len(firm_decisions) + len(firm_actions)) * 2 < len(decisions) + len(actions):
+            decisions, actions = firm_decisions, firm_actions
+        limit = max(limit, min(MAX_ACTIONS, len(firm_actions)))
+    return _top_decisions(decisions, MAX_DECISIONS), actions[:limit]
 
 
 def title_for(transcript: str, language: str = "vi") -> str:
@@ -1247,8 +1492,7 @@ def analyze_heuristic(transcript: str, title: str = "", participants: list[str] 
     apply_bonuses(sentences)
     chosen = pick_summary(sentences, summary_limit(sentences, style))
     summary = _dedupe([truncate(clean_sentence(s.text), SUMMARY_CHARS) for s in chosen])
-    decisions = extract_decisions(sentences)
-    actions = extract_action_items(sentences, 12 if len(sentences) >= 60 else 8)
+    decisions, actions = pick_items(sentences)
     mindmap = build_mindmap(title, labels, sentences, keywords, stats, [s for s, _ in decisions], actions, style, lang, names)
     return {
         "summary": summary,

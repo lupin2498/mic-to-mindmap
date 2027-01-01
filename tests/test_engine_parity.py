@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from samples import SAMPLES
+from spoken import LECTURE, MEETING
 from test_fuzz import PIECES
 
 from app.engine_data import DATA, load_engine_data
@@ -257,6 +258,12 @@ def _cases() -> list[dict]:
         cases.append({"fn": "keywords", "text": sample["text"], "limit": 6, "language": sample["language"]})
     # văn bản rất dài: mọi mẫu nối lại rồi lặp, có và không có dấu câu
     long_text = " ".join(s["text"] for s in SAMPLES.values())
+    for text in (MEETING, MEETING.replace("\n", " "), LECTURE, "\n".join(MEETING.split("\n")[2:])):
+        for participants in ([], ["Nguyễn Bình", "Lan", "Tuấn"]):
+            cases.append({"fn": "analyze", "text": text, "title": "", "participants": participants, "language": "vi"})
+    for sentence in MEETING.split("\n"):
+        cases.append({"fn": "owner", "text": sentence, "participants": []})
+        cases.append({"fn": "due", "text": sentence})
     cases.append({"fn": "analyze", "text": long_text * 3, "title": "Họp dài", "participants": ["Tuấn", "Hà"], "language": "vi"})
     cases.append({"fn": "analyze", "text": long_text.replace(".", "").replace(",", "").lower(), "title": "", "participants": [],
                   "language": "auto"})
