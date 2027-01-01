@@ -1,4 +1,5 @@
 import io
+from datetime import datetime
 
 from conftest import VI_TRANSCRIPT
 
@@ -42,6 +43,8 @@ def test_full_flow_with_browser_transcript(client):
     assert audio.status_code == 200 and audio.content.startswith(b"\x1aE\xdf\xa3")
 
     markdown = client.get(f"/api/meetings/{meeting['id']}/export.md").text
+    when = datetime.fromisoformat(meeting["created_at"]).astimezone().strftime("%H:%M %d/%m/%Y")
+    assert f"- Thời gian: {when}\n" in markdown, "biên bản ghi giờ người đọc hiểu, không ghi giờ UTC dạng kỹ thuật"
     assert markdown.startswith("# Họp kế hoạch") and "## Sơ đồ tư duy" in markdown and "## Việc cần làm" in markdown
     assert "## Văn bản" in markdown and markdown.endswith(meeting["transcript"] + "\n")
 

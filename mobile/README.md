@@ -1,6 +1,6 @@
 # Mic to Mindmap - ứng dụng di động (Android / iOS)
 
-Bản di động là vỏ [Capacitor](https://capacitorjs.com) bọc giao diện web trong `app/static`, kèm một plugin nhận dạng giọng nói viết riêng cho app. App **chạy độc lập, không cần AI và không cần máy chủ**: nói là ra văn bản, dừng là có tóm tắt và sơ đồ tư duy, mọi thứ lưu ngay trên điện thoại.
+Bản di động là vỏ [Capacitor](https://capacitorjs.com) bọc giao diện web trong `app/static`, kèm hai plugin viết riêng cho app: nhận dạng giọng nói và lưu file. App **chạy độc lập, không cần AI và không cần máy chủ**: nói là ra văn bản, dừng là có tóm tắt và sơ đồ tư duy, mọi thứ lưu ngay trên điện thoại.
 
 ## Cách dùng
 
@@ -15,7 +15,7 @@ Những điều nên biết:
 - Giữ app ở phía trước trong lúc ghi: hệ điều hành không cho nhận dạng khi app chạy nền. App giữ màn hình sáng, tạm ngừng khi bị che và nghe tiếp khi quay lại.
 - Micro của điện thoại chỉ cho một bên dùng, nên khi nhận dạng trực tiếp app **không lưu kèm file ghi âm**. File nhập vào thì được lưu.
 - Nhập file trên Android: app ưu tiên bộ nhận dạng chạy trên máy (không gửi âm thanh đi). Nếu không dịch vụ nào của máy nhận âm thanh từ file, app báo rõ; khi đó hãy dùng máy chủ có Whisper. File dài thì mất vài phút (khoảng 3 đến 8 lần nhanh hơn thời gian thật, tùy dịch vụ).
-- Dữ liệu nằm trong bộ nhớ của app; gỡ app là mất. Dùng nút xuất Markdown/SVG/PNG để giữ lại.
+- Dữ liệu nằm trong bộ nhớ của app; gỡ app là mất. Dùng nút xuất **⬇ Markdown / SVG / PNG** để giữ lại: Android mở bảng chọn chỗ lưu, iPhone mở bảng Chia sẻ (chọn *Lưu vào Tệp*). Bản 0.2.0 trên Android và 1.1 trên iPhone trở về trước bấm nút này không ra file; đang dùng bản cũ thì sao chép ô **Văn bản** của từng cuộc họp trước khi gỡ.
 
 ### Dùng thêm AI (tùy chọn)
 
@@ -29,7 +29,7 @@ Có máy tính chạy Whisper/Ollama thì nối vào để nhận dạng và tó
 GitHub Actions (`.github/workflows/mobile-build.yml`) tự chạy test rồi build mỗi khi `mobile/` hoặc `app/static/` thay đổi, và đăng lên pre-release **`mobile-latest`** trong mục *Releases* của repo:
 
 - `mic-to-mindmap-release.apk` (Android): tải về điện thoại, cho phép cài từ nguồn không xác định, mở file để cài.
-  Nếu không cấu hình keystore (secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), bản release được ký bằng khóa debug - vẫn cài được, nhưng muốn lên Google Play thì cần keystore riêng. Khóa debug được tạo mới ở mỗi lần build, nên khi cập nhật lên bản mới Android có thể báo "ứng dụng không được cài đặt": gỡ bản cũ rồi cài lại (dữ liệu lưu trong app sẽ mất, hãy xuất trước).
+  Nếu không cấu hình keystore (secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), bản release được ký bằng khóa debug - vẫn cài được, nhưng muốn lên Google Play thì cần keystore riêng. Khóa debug được tạo mới ở mỗi lần build, nên khi cập nhật lên bản mới Android có thể báo "ứng dụng không được cài đặt": gỡ bản cũ rồi cài lại (dữ liệu lưu trong app sẽ mất, hãy giữ lại những gì cần trước, xem mục trên).
 - `mic-to-mindmap-unsigned.ipa` (iOS): Apple bắt buộc ký ứng dụng, nên file này **chưa ký**. Cách cài:
   - **Sideloadly** hoặc **AltStore** (máy tính + Apple ID miễn phí, chứng chỉ 7 ngày), hoặc
   - Mở `mobile/ios/App/App.xcodeproj` bằng Xcode trên macOS, chọn *Signing & Capabilities → Team*, cắm iPhone và nhấn Run (chứng chỉ cá nhân 7 ngày, tài khoản Apple Developer trả phí thì 1 năm / TestFlight).
@@ -63,8 +63,9 @@ npx cap open ios           # mở Xcode, chọn Team, Run
     - iOS (`FileTranscriptionJob`): đọc file bằng `AVAudioFile` theo từng đoạn 50 giây, cắt ở chỗ lặng nhất của 8 giây cuối, nhận dạng từng đoạn bằng `SFSpeechAudioBufferRecognitionRequest` (dùng nhận dạng trên máy nếu có).
     - Để sơ đồ tư duy biết người nói dừng ở đâu, `fileSegment` kèm `words` (từ và giây bắt đầu) nếu bộ nhận dạng cho: iOS lấy từ `SFTranscriptionSegment.timestamp`; Android 14+ xin `EXTRA_REQUEST_WORD_TIMING` và đọc `RecognitionPart` (`WordTimes.java`), dịch vụ không hỗ trợ thì thôi.
   - Vì sao không dùng plugin cộng đồng: bản có sẵn không nghe liên tục, nuốt lỗi và không hỗ trợ Swift Package Manager mà dự án iOS này dùng.
+- **Plugin `M2MFiles`** (`FilesPlugin.java`, `FilesPlugin.swift`): `save({name, type, data: base64})` → `{saved}`. WebView của cả hai hệ bỏ qua liên kết tải về nên nút xuất phải đi đường này: Android mở `ACTION_CREATE_DOCUMENT` rồi ghi vào chỗ người dùng chọn (không cần quyền bộ nhớ), iOS mở `UIActivityViewController`. Trên Android phải bỏ nội dung file khỏi tham số của lệnh trước khi mở bảng lưu, vì Capacitor cất mọi tham số vào `Bundle` và Android đóng ứng dụng khi `Bundle` quá khoảng 1 MB.
 - **Quyền**: Android `RECORD_AUDIO` và khai báo `<queries>` tới `android.speech.RecognitionService` (Android 11+ cần mới thấy dịch vụ nhận dạng); iOS `NSMicrophoneUsageDescription` và `NSSpeechRecognitionUsageDescription`.
 - `capacitor.config.json`: `androidScheme: http` để WebView có origin `http://localhost` (vẫn là secure context nên dùng được micro) và gọi API HTTP trong LAN không bị chặn mixed-content. Android bật `usesCleartextTraffic`, iOS bật `NSAllowsArbitraryLoads`/`NSAllowsLocalNetworking`. Chỉ cần tới khi nối máy chủ AI.
 - Máy chủ FastAPI bật CORS (`*`) để app gọi từ origin khác.
-- Dự án iOS dùng Swift Package Manager (`ios/App/CapApp-SPM`), không cần CocoaPods. `SpeechPlugin.swift` và `MainViewController.swift` (nơi đăng ký plugin) nằm trong target `App`.
+- Dự án iOS dùng Swift Package Manager (`ios/App/CapApp-SPM`), không cần CocoaPods. `SpeechPlugin.swift`, `FilesPlugin.swift` và `MainViewController.swift` (nơi đăng ký plugin) nằm trong target `App`.
 - Chưa kiểm trên thiết bị thật: phần gốc mới được biên dịch và kiểm bằng test JVM trên CI; hành vi của bộ nhận dạng khác nhau giữa các hãng máy.

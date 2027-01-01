@@ -484,8 +484,9 @@
         const url = URL.createObjectURL(new Blob([source], { type: 'image/svg+xml;charset=utf-8' }));
         img.onload = () => {
           const canvas = document.createElement('canvas');
-          const factor = scale || 2;
-          canvas.width = img.width * factor; canvas.height = img.height * factor;
+          // iPhone không tạo được ảnh quá 16,7 triệu điểm (ra ảnh trắng hoặc lỗi): sơ đồ quá lớn thì giảm độ nét cho vừa
+          const factor = Math.min(scale || 2, Math.sqrt(16777216 / (img.width * img.height)));
+          canvas.width = Math.floor(img.width * factor); canvas.height = Math.floor(img.height * factor);
           const ctx = canvas.getContext('2d');
           ctx.scale(factor, factor);
           ctx.drawImage(img, 0, 0);

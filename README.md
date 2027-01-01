@@ -100,7 +100,7 @@ Không muốn cài APK/IPA? Mở bản web rồi "cài" thẳng từ trình duy�
 - **Chrome trên Android và máy tính, Edge:** dùng dịch vụ của trình duyệt (cần mạng); dịch vụ hỏng hoặc trình duyệt không có thì tự chuyển sang bộ nhận dạng trong trang.
 - Bộ nhận dạng trong trang chỉ hiểu tiếng Việt. Đo trên 361 câu đọc tiếng Việt của bộ FLEURS: sai khoảng 9% số từ, chủ yếu ở tên riêng nước ngoài. Tốc độ trên máy tính nhanh hơn thời gian thực khoảng 11 lần; chưa đo trên iPhone thật.
 
-Dữ liệu nằm trong trình duyệt của máy đó; xóa dữ liệu trang web là mất, nên xuất Markdown/SVG/PNG những gì cần giữ.
+Dữ liệu nằm trong trình duyệt của máy đó; xóa dữ liệu trang web là mất, nên xuất Markdown/SVG/PNG những gì cần giữ. Trên iPhone, ứng dụng ở màn hình chính mở bảng Chia sẻ để lưu file (chọn *Lưu vào Tệp*).
 
 Bản dựng: `cd mobile && npm run build:pwa` tạo lại `docs/` từ `app/static` (kèm `manifest.json`, biểu tượng, `sw.js` lưu sẵn mọi tệp để dùng offline). Sửa `app/static` thì chạy lệnh này rồi commit cả `docs/`; test `tests/test_pwa.py` báo đỏ nếu `docs/` cũ. Biểu tượng vẽ lại bằng `node scripts/make_icons.js`.
 
@@ -146,7 +146,8 @@ mobile/
 ├── android/app/src/main/java/.../SpeechPlugin.java, SpeechLoop.java   Plugin nhận dạng giọng nói Android (lúc nói)
 │   FileRecognizer.java, FileSession.java, FilePump.java,
 │   AudioDecoder.java, PcmConverter.java, WordTimes.java               Nhận dạng từ file có sẵn (Android 13+)
-└── ios/App/App/SpeechPlugin.swift                                     Plugin nhận dạng giọng nói iOS (lúc nói và từ file)
+├── ios/App/App/SpeechPlugin.swift                                     Plugin nhận dạng giọng nói iOS (lúc nói và từ file)
+└── FilesPlugin.java, FilesPlugin.swift                                Lưu file xuất ra (WebView bỏ qua liên kết tải về)
 ```
 
 API chính: `POST /api/meetings`, `POST /api/meetings/{id}/audio`, `POST /api/meetings/{id}/process`, `GET /api/meetings/{id}`, `PUT /api/meetings/{id}/transcript`, `PUT /api/meetings/{id}/analysis`, `POST /api/meetings/{id}/rating`, `GET /api/meetings/{id}/export.md`, `GET /api/learning/stats`, `POST /api/learning/ask`, `GET/POST/DELETE /api/glossary`, `GET /api/learning/export`, `GET /api/health`. Tài liệu tương tác tại `/docs`.

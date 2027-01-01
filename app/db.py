@@ -88,6 +88,11 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def local_time(iso: str) -> str:
+    """Giờ cho người đọc: từ UTC trong kho dữ liệu sang giờ của máy chủ, dạng "01:24 02/01/2027" như trên giao diện."""
+    return datetime.fromisoformat(iso).astimezone().strftime("%H:%M %d/%m/%Y")
+
+
 def new_id() -> str:
     return uuid.uuid4().hex[:12]
 
