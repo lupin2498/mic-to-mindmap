@@ -53,6 +53,7 @@
         const gap = this.words[i].at - this.words[i - 1].at - extra(AFTER, last) - extra(BEFORE, next) + bonus(last);
         if (gap > value) { value = gap; best = i; }
       }
+      if (!best) best = count - 4;     // mốc hỏng, không so được: vẫn phải chốt
       const rest = this.words.slice(best);
       this.words = this.words.slice(0, best);
       this.end();
@@ -80,7 +81,7 @@
       const words = this.words;
       this.words = [];
       if (!text) return;
-      const gap = this.lastAt === null ? 0 : Math.max(0, words[0].at - this.lastAt - WORD_SECONDS);
+      const gap = this.lastAt === null ? 0 : Math.max(0, words[0].at - this.lastAt - WORD_SECONDS) || 0;
       this.lastAt = words[words.length - 1].at;
       this.emit(text, gap);
     }

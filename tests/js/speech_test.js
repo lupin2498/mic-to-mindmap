@@ -158,3 +158,77 @@ test('file ghi âm trong ứng dụng điện thoại: thiếu mốc hoặc mố
   assert.deepEqual(out.finals, [['câu một có mốc đàng hoàng', 0], ['câu hai không có mốc', 0], ['câu ba mốc toàn số không', 0],
     ['câu bốn mốc đi lùi', 0], ['câu năm quay về đầu file', 0], ['câu sáu lại có mốc', 0], ['câu bảy có mốc', 4.55]]);
 });
+
+test('bấm Tạm dừng rồi Tiếp tục ngay: câu cuối bộ nhận dạng trả về muộn vẫn được giữ, chỉ một bộ chạy mỗi lúc', async () => {
+  const live = [];                 // các bộ nhận dạng đang chạy
+  let most = 0;
+  globalThis.SpeechRecognition = class {
+    start() { live.push(this); most = Math.max(most, live.length); if (this.onstart) this.onstart(); }
+    stop() { this.stopping = true; }                            // máy thật: kết quả cuối và onend đến sau vài trăm mili giây
+    end() { live.splice(live.indexOf(this), 1); this.onend(); }
+    say(text, isFinal) { this.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: text }], { isFinal })] }); }
+  };
+  const out = collect();
+  const states = [];
+  const session = speech.create({ lang: 'vi-VN', onFinal: (t, g) => out.onFinal(t, g), onPartial: (t) => out.onPartial(t), onState: (s) => states.push(s.listening) });
+  await session.start();
+  const first = live[0];
+  first.say('chốt ngân sách ba trăm', false);
+  const paused = session.pause();
+  const resumed = session.resume();
+  first.say('chốt ngân sách ba trăm triệu', true);
+  first.end();
+  await Promise.all([paused, resumed]);
+  for (let i = 0; i < 100 && !live.length; i++) await new Promise((done) => setTimeout(done, 20));
+  assert.equal(live.length, 1, 'đã mở lượt nghe mới');
+  assert.equal(most, 1, 'không mở hai bộ cùng lúc');
+  live[0].say('chuyển sang việc tuyển dụng', true);
+  assert.deepEqual(out.finals.map((item) => item[0]), ['chốt ngân sách ba trăm triệu', 'chuyển sang việc tuyển dụng']);
+  assert.equal(states[states.length - 1], true, 'giao diện biết là đang nghe');
+  const stopped = session.stop();
+  live[0].end();
+  await stopped;
+  assert.equal(states[states.length - 1], false);
+});
+
+test('bấm Tạm dừng rồi Tiếp tục ngay mà dịch vụ im lặng, không báo đã dừng: vẫn nghe tiếp được', async () => {
+  const made = [];
+  globalThis.SpeechRecognition = class {
+    constructor() { made.push(this); }
+    start() { if (this.onstart) this.onstart(); }
+    stop() { /* dịch vụ treo: không bao giờ gọi onend */ }
+  };
+  const out = collect();
+  const session = speech.create({ lang: 'vi-VN', onFinal: (t, g) => out.onFinal(t, g), onPartial: (t) => out.onPartial(t) });
+  await session.start();
+  const paused = session.pause();
+  await session.resume();
+  await paused;
+  for (let i = 0; i < 100 && made.length < 2; i++) await new Promise((done) => setTimeout(done, 50));
+  assert.equal(made.length, 2, 'mở lượt nghe mới sau khi hết giờ chờ');
+  made[1].onresult({ resultIndex: 0, results: [Object.assign([{ transcript: 'nghe tiếp' }], { isFinal: true })] });
+  assert.deepEqual(out.finals.map((item) => item[0]), ['nghe tiếp']);
+});
+
+test('file ghi âm trong ứng dụng điện thoại: cả đoạn dài chỉ có một mốc thì không suy ra quãng nghỉ giả', async () => {
+  const fake = fakePlugin();
+  const out = collect();
+  const job = await transcribe(fake, out, (segment) => {
+    segment('hôm nay chúng ta họp về kế hoạch quý bốn và ngân sách', [{ at: 0, start: 10 }], 14.5);      // nói liền 12 từ trong 4,5 giây
+    segment('phần đầu tiên là chi phí quảng cáo trên mạng xã hội', [{ at: 0, start: 15 }], 20);
+  });
+  fake.finish({ text: 'toàn văn', duration: 20 });
+  await job.promise;
+  assert.deepEqual(out.finals, [['hôm nay chúng ta họp về kế hoạch quý bốn và ngân sách', 0], ['phần đầu tiên là chi phí quảng cáo trên mạng xã hội', 0]]);
+});
+
+test('chia câu: mốc thời gian hỏng (không phải số) không làm cả buổi dồn thành một câu dài vô tận', () => {
+  const out = [];
+  const box = new globalThis.M2MSentences((text, gap) => out.push([text, gap]));
+  const words = Array.from({ length: 400 }, (_, i) => ({ text: 'từ' + i, start: NaN }));
+  box.add(words, 0, NaN);
+  box.end();
+  assert.equal(out.map((item) => item[0]).join(' '), words.map((w) => w.text).join(' '), 'không mất chữ nào');
+  assert.ok(Math.max(...out.map((item) => item[0].split(' ').length)) <= 60, 'câu dài nhất: ' + Math.max(...out.map((item) => item[0].split(' ').length)));
+  assert.ok(out.every((item) => item[1] >= 0), 'quãng nghỉ luôn là số không âm');
+});

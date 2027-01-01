@@ -243,6 +243,9 @@
         if (rec !== r) return;
         rec = null;
         flushPending();   // phần nói dở chưa kịp chốt khi dịch vụ ngắt: giữ lại, đừng để mất chữ
+        const stopped = onEnded;      // người dùng đã bấm tạm dừng hoặc dừng
+        onEnded = null;
+        if (stopped) { setListening(false, fatal ? 'error' : ''); stopped(); }
         if (active && !fatal) {
           quickEnds = Date.now() - startedAt < 1000 ? quickEnds + 1 : 0;
           if (quickEnds >= MAX_QUICK_ENDS) {
@@ -253,7 +256,6 @@
           }
         }
         setListening(false, fatal ? 'error' : '');
-        if (onEnded) { const done = onEnded; onEnded = null; done(); }
       };
       rec = r;
       startedAt = Date.now();
@@ -284,6 +286,7 @@
           onEnded = null;
           flushPending();
           setListening(false);
+          startRec();             // đã bấm tiếp tục trong lúc chờ; chưa bấm thì startRec không làm gì
         }
       });
     }
@@ -300,7 +303,8 @@
       resume() {
         if (active) return Promise.resolve();
         active = true; fatal = false; quickEnds = 0;
-        startRec();
+        // bộ cũ còn đang trả nốt câu cuối sau khi tạm dừng: để nó dừng hẳn rồi onend tự mở lượt mới, đừng bỏ câu đó
+        if (!rec) startRec();
         return Promise.resolve();
       },
       isActive() { return active; },
@@ -513,6 +517,8 @@
   function timedWords(text, marks) {
     if (!Array.isArray(marks) || !marks.length) return null;
     if (marks.length > 1 && marks[0].start === marks[marks.length - 1].start) return null;
+    // cả đoạn dài chỉ có mốc đầu: không biết nói tới lúc nào, đừng suy ra quãng nghỉ
+    if (marks.length === 1 && text.trim().split(/\s+/).length > 3) return null;
     const out = [];
     for (let i = 0; i < marks.length; i++) {
       const at = i ? Number(marks[i].at) : 0;
