@@ -148,7 +148,10 @@ function fakeNativeSpeech() {
     },
     keepAwake(options) { native.calls.push(['keepAwake', options]); native.awake = options.on; return Promise.resolve(); },
     // nhận dạng từ file ghi âm có sẵn
-    fileSupport() { return Promise.resolve(native.fileSupport || { available: true, onDevice: true }); },
+    fileSupport() {
+      const info = native.fileSupport || { available: true, onDevice: true };
+      return native.fileSupportDelay ? new Promise((done) => setTimeout(() => done(info), native.fileSupportDelay)) : Promise.resolve(info);
+    },
     fileBegin(options) {
       native.calls.push(['fileBegin', { name: options.name, size: options.size }]);
       const id = `f${++native.fileSeq}`;
@@ -1580,6 +1583,59 @@ step('doc-lap-nhap-file-loi: máy không hỗ trợ, plugin báo lỗi, lỗi gi
   assert((await nativeCalls(page, 'fileCancel')).some((c) => c.id === 'f3'), 'báo plugin hủy');
   assert(await page.isHidden('#file-progress') && await page.isEnabled('#btn-record'), 'giao diện trở lại');
   eq((await nativeCalls(page, 'keepAwake')).pop(), { on: false }, 'thôi giữ màn hình sáng');
+});
+
+step('doc-lap-nhap-file-som: vừa mở app đã chọn file, plugin chưa kịp trả lời: chờ rồi chuyển thành văn bản, không báo nhầm máy chưa hỗ trợ', async (ctx) => {
+  const page = ctx.page = await open(null, PHONE, { speech: 'native' });
+  await page.addInitScript(() => { window.__native.fileSupportDelay = 1500; });
+  await page.goto(WWW + '/');
+  await page.setInputFiles('#audio-file', { name: 'chon-som.m4a', mimeType: 'audio/mp4', buffer: Buffer.alloc(3000, 5) });
+  await until(async () => (await nativeCalls(page, 'fileTranscribe')).length === 1, 'bắt đầu nhận dạng file');
+  assert(!/chưa|không/.test(await page.textContent('#toast')), 'không báo lỗi: ' + await page.textContent('#toast'));
+  await page.close();
+  // máy thật sự không hỗ trợ: vẫn phải nói rõ, không im lặng
+  const old = ctx.page = await open(null, PHONE, { speech: 'native' });
+  await old.addInitScript(() => { window.__native.fileSupportDelay = 1500; window.__native.fileSupport = { available: false, reason: 'android-version' }; });
+  await old.goto(WWW + '/');
+  await old.setInputFiles('#audio-file', { name: 'chon-som.m4a', mimeType: 'audio/mp4', buffer: Buffer.alloc(3000, 5) });
+  await until(async () => /Android 13/.test(await old.textContent('#toast')), 'nói rõ cần Android 13');
+  eq((await nativeCalls(old, 'fileTranscribe')).length, 0, 'không gọi nhận dạng');
+});
+
+step('doc-lap-sua-chua-luu: lưu tóm tắt không làm mất bản ghi đang sửa; xóa xong không đóng nhầm cuộc họp vừa mở', async (ctx) => {
+  const page = ctx.page = await open(WWW + '/', PHONE, { speech: 'native' });
+  page.on('dialog', (d) => d.accept());
+  await analyzeText(page, 'Họp một');
+  await waitResult(page, 'Họp một');
+  await page.tap('.tab[data-tab="record"]');
+  await page.fill('#meeting-title', '');
+  await analyzeText(page, 'Họp hai');
+  await waitResult(page, 'Họp hai');
+  const typed = 'Bản ghi tôi đang sửa dở.\nDòng hai chưa lưu.';
+  await page.fill('#edit-transcript', typed);
+  await page.fill('#edit-summary', '- Tóm tắt tôi tự viết');
+  await page.tap('#btn-save-analysis');
+  await until(async () => /^Đã lưu/.test(await page.textContent('#save-analysis-msg')), 'đã lưu tóm tắt');
+  eq(await page.inputValue('#edit-transcript'), typed, 'giữ bản ghi đang sửa');
+  await page.tap('#btn-save-transcript');
+  await until(async () => /^Đã lưu/.test(await page.textContent('#save-transcript-msg')), 'đã lưu bản ghi');
+  await page.reload();
+  await page.tap('#meeting-list li:has-text("Họp hai")');
+  await waitResult(page, 'Họp hai');
+  eq(await page.inputValue('#edit-transcript'), typed, 'mở lại còn đúng từng dòng');
+  // máy chậm: bấm xóa rồi mở cuộc họp khác trước khi xóa xong
+  await page.evaluate(() => {
+    const request = window.M2MLocal.request;
+    window.M2MLocal.request = async (method, ...rest) => { if (method === 'DELETE') await new Promise((done) => setTimeout(done, 1200)); return request.call(window.M2MLocal, method, ...rest); };
+  });
+  await page.tap('#btn-delete');
+  await page.tap('#meeting-list li:has-text("Họp một")');
+  await waitResult(page, 'Họp một');
+  await until(async () => !/Họp hai/.test(await page.textContent('#meeting-list')), 'đã xóa');
+  assert(await page.isVisible('#result-body'), 'vẫn đang xem cuộc họp một');
+  eq(await page.inputValue('#result-title'), 'Họp một', 'đúng cuộc họp đang xem');
+  await page.tap('#btn-save-analysis');
+  await until(async () => /^Đã lưu/.test(await page.textContent('#save-analysis-msg')), 'cuộc họp một vẫn lưu được');
 });
 
 step('doc-lap-nhap-file-roi-di: đang chuyển file mà mở cuộc họp khác, đóng trang hay bấm cuộc họp mới: không kéo đi, hỏi lại, không ra cuộc họp thiếu đầu', async (ctx) => {

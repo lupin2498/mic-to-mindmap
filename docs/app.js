@@ -23,6 +23,12 @@
   const LOCAL = IS_MOBILE && !API_BASE;      // chế độ độc lập: không gọi mạng
   function apiUrl(path) { return path.startsWith('/') ? API_BASE + path : path; }
 
+  // Máy chủ từ chối dữ liệu (422) trả về một danh sách: nói gọn bằng lời thay vì đưa nguyên JSON ra màn hình
+  function describeDetail(detail) {
+    if (typeof detail === 'string') return detail;
+    if (!Array.isArray(detail)) return JSON.stringify(detail);
+    return 'Dữ liệu chưa hợp lệ: ' + detail.map((d) => [(d.loc || []).slice(1).join('.'), d.msg].filter(Boolean).join(': ')).join('; ');
+  }
   async function request(method, url, body, isForm) {
     if (LOCAL) return local.request(method, url, body, isForm);
     const options = { method, headers: {} };
@@ -43,7 +49,7 @@
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
     if (!resp.ok) {
-      const detail = data && data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : resp.statusText;
+      const detail = data && data.detail ? describeDetail(data.detail) : resp.statusText;
       const error = new Error(detail || `Lỗi ${resp.status}`);
       error.status = resp.status;
       throw error;
@@ -797,9 +803,10 @@
   let fileInfo = { provider: null, label: '', realtime: false };
   let fileInfoReady = false;
   let fileJob = null;   // {job, file, ext, duration, provider}
+  let fileSupportAnswer = Promise.resolve();
   function refreshFileSupport() {
     if (!speech) { fileInfoReady = true; renderFileNote(); return; }
-    speech.fileSupport().then((info) => { fileInfo = info || fileInfo; }, () => {}).then(() => {
+    fileSupportAnswer = speech.fileSupport().then((info) => { fileInfo = info || fileInfo; }, () => {}).then(() => {
       fileInfoReady = true;
       renderFileNote();
     });
@@ -865,6 +872,11 @@
     if (isRecording() || rec.starting || rec.stopping) { toast('Hãy dừng ghi âm trước khi nhập file.', true); return; }
     if (fileJob) { toast('Đang chuyển một file khác thành văn bản. Hãy chờ xong hoặc bấm Hủy.', true); return; }
     if (!file.size) { toast('File rỗng.', true); return; }
+    if (!fileInfoReady) {
+      // vừa mở app đã chọn file: đợi plugin trả lời, đừng báo nhầm là máy chưa hỗ trợ
+      await Promise.race([fileSupportAnswer, new Promise((done) => setTimeout(done, 5000))]);
+      if (fileJob || isRecording() || rec.starting || rec.stopping) return;
+    }
     const plan = filePlan();
     if (plan !== 'server' && file.size > MAX_IMPORT_BYTES) {
       toast(`File quá lớn (${Math.round(file.size / 1024 / 1024)} MB). Hãy chọn file dưới ${MAX_IMPORT_BYTES / 1024 / 1024} MB.`, true);
@@ -879,7 +891,7 @@
     const named = titleFromFileName(file.name);
     if (named && !$('#meeting-title').value.trim()) $('#meeting-title').value = named;
     const duration = await probeDuration(file);
-    if (fileJob || isRecording()) return;   // trong lúc đọc thời lượng người dùng đã làm việc khác
+    if (fileJob || isRecording() || rec.starting || rec.stopping) return;   // trong lúc đọc thời lượng người dùng đã làm việc khác
     if (plan === 'server' || !plan) {
       setCapture({ blob: file, ext, duration, text: '', source: 'file' });
       if (plan === 'server' && $('#auto-process').checked) {
@@ -1203,9 +1215,15 @@
   $('#btn-save-analysis').addEventListener('click', async () => {
     if (!state.current) return;
     try {
-      const m = await api.put(`/api/meetings/${state.current.id}/analysis`, collectAnalysis());
+      const { id } = state.current;
+      const m = await api.put(`/api/meetings/${id}/analysis`, collectAnalysis());
       const learned = m.learning && m.learning.learned;
+      if (!state.current || state.current.id !== id) { toast('Đã lưu'); return; }   // đã mở cuộc họp khác trong lúc lưu
+      // bản ghi đang sửa mà chưa lưu: vẽ lại trang không được xóa chữ người dùng vừa gõ
+      const typed = $('#edit-transcript').value;
+      const unsaved = typed !== (state.current.transcript || '').replace(/\r\n?/g, '\n');
       renderMeeting(m);
+      if (unsaved) $('#edit-transcript').value = typed;
       const learnedMsg = LOCAL ? 'Đã lưu. Ứng dụng ghi nhận cách trình bày bạn thích cho các lần sau.'
         : 'Đã lưu. Bản sửa này được ghi nhận làm ví dụ mẫu cho các lần sau.';
       $('#save-analysis-msg').textContent = learned ? learnedMsg : 'Đã lưu (không có thay đổi).';
@@ -1223,7 +1241,13 @@
   async function saveTranscript(reanalyze) {
     if (!state.current) return;
     try {
-      const m = await api.put(`/api/meetings/${state.current.id}/transcript`, { transcript: $('#edit-transcript').value, reanalyze });
+      const { id } = state.current;
+      const m = await api.put(`/api/meetings/${id}/transcript`, { transcript: $('#edit-transcript').value, reanalyze });
+      if (!state.current || state.current.id !== id) {   // đã mở cuộc họp khác trong lúc lưu
+        toast('Đã lưu văn bản.');
+        if (reanalyze) startPolling(id);
+        return;
+      }
       const learned = m.learned_corrections || [];
       $('#save-transcript-msg').textContent = learned.length
         ? `Đã lưu. Ghi nhận ${learned.length} cặp sửa lỗi: ${learned.map((l) => `"${l.variant}"→"${l.term}"`).join(', ')}`
@@ -1243,11 +1267,14 @@
   $('#btn-delete').addEventListener('click', async () => {
     if (!state.current || !confirm(`Xóa cuộc họp "${state.current.title}"? Dữ liệu đã học từ cuộc họp này cũng bị xóa.`)) return;
     try {
-      await api.del(`/api/meetings/${state.current.id}`);
-      stopPolling(state.current.id);
-      state.current = null;
-      if (state.audioUrl) { URL.revokeObjectURL(state.audioUrl); state.audioUrl = ''; }
-      $('#result-body').hidden = true; $('#result-empty').hidden = false;
+      const { id } = state.current;
+      await api.del(`/api/meetings/${id}`);
+      stopPolling(id);
+      if (state.current && state.current.id === id) {   // trong lúc chờ có thể đã mở cuộc họp khác: đừng đóng nhầm
+        state.current = null;
+        if (state.audioUrl) { URL.revokeObjectURL(state.audioUrl); state.audioUrl = ''; }
+        $('#result-body').hidden = true; $('#result-empty').hidden = false;
+      }
       await loadMeetings();
       toast('Đã xóa');
     } catch (err) { toast(err.message, true); }
