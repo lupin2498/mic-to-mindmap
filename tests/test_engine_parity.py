@@ -187,7 +187,8 @@ def _spoken_cases(rng: random.Random, pool: list[str]) -> list[dict]:
 
 # Câu viết riêng cho các quy tắc hiếm khi gặp trong ca ngẫu nhiên
 AIMED = {
-    "digits": ["năm hai không hai sáu", "một nghìn không trăm linh năm", "hai trăm lẻ bốn người", "không phẩy không năm", "ba triệu hai trăm nghìn đồng",
+    "digits": ["số không chín không chín một hai ba bốn năm sáu", "gọi vào số một chín không không một một bốn năm", "gọi một một bốn", "năm hai không hai sáu ba bộ phận",
+               "năm hai không hai sáu", "một nghìn không trăm linh năm", "hai trăm lẻ bốn người", "không phẩy không năm", "ba triệu hai trăm nghìn đồng",
                "mười lăm phẩy hai mươi lăm phần trăm", "một tỷ không trăm lẻ ba triệu", "hai mươi mốt nghìn rưỡi", "quý bốn năm hai nghìn không trăm hai mươi sáu",
                "tăng ba mươi phần trăm so với tháng mười một", "mười mười hai", "một trăm mười", "năm trăm năm mươi lăm", "chín chấm năm điểm"],
     "name": ["Ý một chút nữa mình nói sau.", "Bài năm ngoái thì khác.", "Phần năm 2026 còn dang dở.", "Vậy còn chi phí vận chuyển thì sao ạ?",
@@ -294,6 +295,16 @@ def _handed_out(rng: random.Random, count: int = 800) -> list[str]:
             f"{person()} {verb} {thing} {pick('assign_soft')} {rng.choice(['khách về là phải mát rồi', 'thứ hai là xe chạy', 'để còn đăng kiểm'])}",
             f"{topic} {rng.choice(['là phần của', 'do', 'nói với', 'nhắn', 'xin giao'])} {person()} {rng.choice(['', pick('assign_handover'), verb + ' ' + thing])} {soft}",
             f"{pick('bare_names')} {verb} {thing} {soft}",
+            f"{thing} {rng.choice(['', 'nếu', 'đợi'])} {pick('agreers')} {rng.choice(['', 'đều', 'cũng'])} {pick('agree_verbs')} {rng.choice(['rồi', 'hết', 'hết nổi', 'rồi mà', ''])} "
+            f"{pick('agreed_tail')}",
+            f"{person()} {verb} {thing} {due} nghe {rng.choice(['', 'con', 'bây', 'nói', 'hông', pick('given_names')])}",
+            f"mai {rng.choice([pick('given_names'), pick('mai_names')])} {verb} {thing} {rng.choice(['', 'giùm chị', 'nghe'])}",
+            f"{rng.choice(['năm con đó', thing])} {rng.choice(['cứ', ''])} để {pick('assign_first')} {rng.choice(['nhờ', '', 'lên'])} {rng.choice([verb, due])} {thing}",
+            f"{pick('settle_open')} {rng.choice(['từ nay', 'từ giờ', 'từ ' + due, 'từ nay đến tết'])} ai {verb} {thing} {pick('rule_cues')} {verb}",
+            f"{pick('settle_open')} {rng.choice(['buổi trưa', due])} {pick('settle_subjects')} {rng.choice([pick('settle_verbs'), 'đi ăn', verb])} {thing} {rng.choice(['liền', 'luôn', ''])}",
+            f"{thing} giao {person()} {pick('assign_soft')} {rng.choice(['kêu', 'nhờ', verb])} người ta {verb} {thing} {due}",
+            f"{verb} {thing} {pick('assign_soft')} {person()} {pick('or_else')} {thing}",
+            f"{pick('assign_first')} {pick('stutter_words')} {pick('stutter_words')} {verb} {verb} {thing} {soft}",
         ]).split())
 
     out = [clause() + (" " + clause() if rng.random() < .25 else "") for _ in range(count)] + [aside() for _ in range(count)]

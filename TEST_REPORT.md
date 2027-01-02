@@ -105,8 +105,8 @@ hoặc khi bỏ bản ghi.
 ## 5. Lỗi còn lại và hạn chế đã biết
 
 - App bị tắt ngang khi bản ghi chỉ có âm thanh (máy không nhận dạng trực tiếp được) thì vẫn mất bản ghi đó.
-- Hạn nói kiểu "trước ngày mùng năm tháng một" mất chữ "trước"; "hai giờ chiều mai" chỉ còn "chiều mai". Vài câu kiểu "nếu
-  mà giảm như vậy thì phải..." vẫn bị nhận là việc.
+- Vài câu kiểu "nếu mà giảm như vậy thì phải..." vẫn bị nhận là việc. (Hạn "trước ngày mùng năm tháng một", "hai giờ chiều
+  mai" bị mất chữ: đã sửa, xem mục 8.)
 - Cuộc họp dưới 20 câu vẫn liệt kê cả quyết định cũ được kể lại, nên cùng nội dung mà 19 câu ra 6 quyết định, 20 câu ra 2.
 - Một đoạn văn lặp y hệt hơn 100 lần (28.000 từ) mất khoảng 10 giây; có từ trước, chưa sửa.
 - Máy chủ: lưu bản sửa của bản ghi 30.000 từ mất 2,7 giây, 60.000 từ 11,6 giây; chưa giới hạn dung lượng file tải lên.
@@ -116,7 +116,7 @@ hoặc khi bỏ bản ghi.
 
 - iPhone và điện thoại Android thật: cuộc gọi chen ngang, khóa màn hình lâu, app bị hệ thống tắt, kho dữ liệu bị cắt khi
   nằm nền, hết chỗ trống, tự phóng to trang, hộp xin quyền micro. Các lỗi 1, 8, 16, 19 được tái hiện bằng mô phỏng trong Chromium.
-- Plugin Swift và phần Android dùng API thật của máy: chỉ đọc mã, không sửa. CI chưa chạy cho các commit này vì chưa đẩy lên.
+- Plugin Swift và phần Android dùng API thật của máy: chỉ đọc mã, không sửa. CI chạy sau khi đẩy lên và đạt.
 - Whisper, Ollama thật; Firefox.
 
 ## 7. Cần người dùng quyết
@@ -124,6 +124,83 @@ hoặc khi bỏ bản ghi.
 Khóa ký APK cố định; mã truy cập và giới hạn nguồn gọi cho máy chủ; cỡ chữ sơ đồ trên điện thoại; có hỏi lại trước khi bỏ
 bản ghi chưa xử lý hoặc phần sửa chưa lưu không; giới hạn dung lượng file tải lên máy chủ. Các lựa chọn nằm trong
 `.test-fix-bug/SO-TAY.md`, mục "Việc còn treo".
+
+## 8. Bổ sung: kiểm lại độc lập sau đợt trên
+
+Đọc lại toàn bộ phần sửa của đợt trên, không thấy lỗi mới. Những lỗi dưới đây tìm thấy thêm khi kiểm lại, sửa từ commit
+`ef63409` tới bản cuối (02/01/2027).
+
+### Giao diện và bộ cài
+
+| Mức độ | Điều người dùng thấy | Nơi sửa | Commit | Canh bằng |
+|---|---|---|---|---|
+| Cao | App Android, app iPhone và bản ở màn hình chính iPhone: bấm Xuất Markdown/SVG/PNG không có gì xảy ra. Nay Android mở bảng chọn chỗ lưu, iPhone mở bảng Chia sẻ (có "Lưu vào Tệp") | `FilesPlugin.java`, `FilesPlugin.swift`, `app.js` | `ef63409` | E2E với plugin giả, WebKitGTK |
+| Trung bình | Bảng việc cần làm trên máy tính cắt mất chữ của đầu việc dài | `app.js`, `style.css` | `28d9a20` | E2E |
+| Trung bình | iPad nằm ngang (rộng 1001-1055px): cả trang tràn ngang | `style.css` | `28d9a20` | E2E |
+| Thấp | Phân tích xong hoặc mở cuộc họp khác thì trang dừng ở giữa, không thấy tiêu đề | `app.js` | `28d9a20` | E2E |
+| Thấp | Lần mở đầu tải 253 KB; bản web nay bỏ dòng chú thích mã, còn 222 KB | `mobile/build-web.js` | `0f31ba3` | `test_pwa.py` |
+
+### Bộ máy tóm tắt
+
+- **Số điện thoại mất chữ số** (cao, có từ trước): "không chín không chín một hai ba bốn năm sáu" vào sơ đồ thành số thiếu
+  chữ số, vì bước dọn lời nói vấp coi cặp chữ số lặp lại là nói lắp, còn bước đổi sang số thì cắt sau sáu chữ số. Nay ra đủ
+  0909123456, 19001145, 114, và "năm hai không hai sáu ba bộ phận" ra "năm 2026 ba bộ phận". Canh bằng
+  `test_engine.py::test_phone_numbers_*` và 52.800 ca số ngẫu nhiên so hai bộ máy.
+- **Máy chủ dừng khi phân tích** (cao, có ở bản `0f31ba3`): văn bản có dấu câu đứng riêng ngay trước "ơi" ("… ơi gửi giúp em")
+  bị đọc thành một cái tên rỗng, cuộc họp báo lỗi. Chỉ bản máy chủ (Python) dừng; bản trong trình duyệt và app không dừng.
+  Canh bằng `test_spoken_meeting.py::test_lone_punctuation_before_calling_word_is_not_a_name`.
+- **Câu dừng giữa chừng làm bộ máy báo lỗi** (cao, mới phát sinh trong lúc sửa, chưa phát hành): canh bằng
+  `test_spoken_meeting.py::test_sentence_that_stops_halfway_does_not_crash`.
+- **Bộ nhận dạng dính nhiều lượt nói vào một dòng**: trước đây cắt câu theo độ dài nên việc còn một nửa, hạn rơi sang câu
+  sau. Nay tìm các đoạn giao việc, tự nhận việc, chốt việc trước rồi mới cắt.
+
+### Rút việc và điều chốt từ họp nói miệng
+
+Con số 21/21 ở mục 2 là trên bộ tự viết rồi tự sửa luật theo. Đo lại bằng cuộc họp lạ: agent khác viết kèm đáp án, không ai
+chỉnh luật được xem trước, khóa luật rồi mới chấm, mỗi bộ chấm đúng một lần. Ba bộ, mỗi bộ sáu cuộc họp đời thường. Chấm
+xong thì bộ đó được mở ra để chỉnh luật tiếp, nên lần sau phải viết bộ mới.
+
+| Bộ lạ | Bản được chấm | Tìm được việc | Đủ cả người và hạn | Đúng người | Đúng hạn | Việc thừa | Điều chốt |
+|---|---|---|---|---|---|---|---|
+| C: 38 việc, 11 điều chốt | trước đợt này (`0982249`) | 3 | 0 | 0/32 | 1/28 | 7 | 4 |
+| | `8702ac4` | 6 | 4 | 4/32 | 5/28 | 2 | 4 |
+| | `f67612a` | 15 | 7 | 12/32 | 7/28 | 6 | 4 |
+| | luật khóa lại để chấm | 24 | 16 | 18/32 | 12/28 | 3 | 7 |
+| D: 36 việc, 13 điều chốt | trước đợt này (`0982249`) | 3 | | | | | |
+| | `28d9a20` | 16 | | | | | |
+| | `0f31ba3` | 18 | | | | | 2 |
+| E: 37 việc, 14 điều chốt | trước đợt này (`0982249`) | 5 | 0 | 0/26 | 2/26 | 4 | 2 |
+| | `0f31ba3` | 19 | 15 | 12/26 | 13/26 | 10 | 5 |
+| | **luật khóa lại để chấm** | **22** | **16** | **13/26** | **14/26** | **12** | **5** |
+
+**Độ chính xác nên tin là dòng cuối: trên cuộc họp lạ, app tìm được khoảng 6 trong 10 việc, cứ ba mục trong danh sách thì một
+mục không phải việc được giao, và nhận ra khoảng một phần ba điều chốt.** Cả ba lần đo đều cho thấy điểm trên bộ lạ thấp hơn
+hẳn điểm trên bộ đã dùng để chỉnh luật (35/35, 38/38 và 33/36 ở ba bộ trước).
+
+Sau lần chấm bộ E còn một lượt sửa nhỏ cuối cùng (giọng miền Trung "tối ni", "trước hôm mười sáu"; "nghe" thay cho "nhé";
+lời khen, lời than, chuyện đã xong không còn thành việc; tên tổ trùng động từ như "tổ may", "tổ ủi"; một lời giao việc cộng hai
+người tự nhận việc cũng tính là cuộc họp). Lượt này **chưa được đo trên cuộc họp lạ**; trên chính bộ E đã mở, nó đạt 28/37.
+
+Chặn nhận nhầm: 149 câu thường ngày không câu nào bị coi là việc, gộp lại thành 30 câu một bản thì ra 1 việc và 2 quyết định;
+6 bài nói, bài giảng thật ra 5 việc và 2 quyết định.
+
+Còn sót: hai tên đứng trần nói liền nhau không có từ nối ("Quỳnh làm slide Linh thuyết trình nha") vẫn bị gộp làm một; việc
+không có lời giao, chỉ nêu tình trạng ("vé máy bay chưa ai đặt") thì không nhận ra; tên tổ trùng động từ đi với "lại" ("đội
+sơn lại hàng rào") chưa nhận ra là giao cho đội; nói liền một mạch thì chỗ hết câu chỉ là ước lượng nên đầu việc có thể cụt đuôi.
+
+### Kiểm thử của phần này
+
+| Bộ test | Kết quả |
+|---|---|
+| pytest | 359 đạt / 359 |
+| E2E Playwright (Chromium) | 63 bước đạt / 63 |
+| JUnit Android chạy tại chỗ | 45 đạt / 45 |
+| WebKitGTK giả làm iPhone, bản PWA | nhập file m4a, ghi trực tiếp, nhập file khi mất mạng: ra đúng toàn bộ câu mẫu; xuất MD, SVG, PNG ra file |
+| So hai bộ máy Python và JavaScript bằng câu ngẫu nhiên | hơn 21.000 ca và 52.800 ca số đọc bằng chữ, không ca nào lệch |
+| Bản web dựng sẵn (`docs/`) so với mã nguồn | 42 cuộc họp, không lệch |
+| Tốc độ trên máy này | JavaScript 10.000 từ khoảng 0,25 giây, 40.000 từ 0,8-1,1 giây; Python 26.400 từ 4,7 giây |
+
+Chưa chạy trên điện thoại thật.
 
 # Đợt 14/11/2026: phần không cần AI và nhập bản ghi âm có sẵn
 

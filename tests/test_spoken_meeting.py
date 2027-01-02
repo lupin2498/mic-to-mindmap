@@ -355,3 +355,97 @@ def test_story_with_groups_doing_things_has_no_tasks():
     for text in (story, story.replace("\n", " ")):
         result = analyze_heuristic(text)
         assert result["action_items"] == [] and result["decisions"] == []
+
+
+@pytest.mark.parametrize("sentence, decision", [
+    ("thôi buổi tối mình đóng cửa luôn chỉ bán ban ngày cả nhà chịu hết rồi ha", "Thôi buổi tối mình đóng cửa luôn chỉ bán ban ngày cả nhà chịu hết rồi ha"),
+    ("áo đội thì lấy màu xanh như năm ngoái ai cũng nhất trí rồi hỉ", "Áo đội thì lấy màu xanh như năm ngoái ai cũng nhất trí rồi"),
+    ("giờ tập thì lùi lại nửa tiếng ai cũng ưng cách đó hén", "Giờ tập thì lùi lại nửa tiếng ai cũng ưng cách đó"),
+    ("ngày liên hoan là mười bảy âm ai cũng chịu ngày đó hết rồi", "Ngày liên hoan là mười bảy âm ai cũng chịu ngày đó hết rồi"),
+    ("từ chuyến này cấm hút thuốc trên xe ai vi phạm thì tự về", "Từ chuyến này cấm hút thuốc trên xe ai vi phạm thì tự về"),
+    ("thôi từ rày đồ hỏng để riêng một chỗ", "Thôi từ rày đồ hỏng để riêng một chỗ"),
+    ("mình từ đợt này lỗ hoài", ""),
+    ("thế thì từ đầu tháng sau ai nghỉ phép cũng phải báo trên nhóm", "Từ đầu tháng sau ai nghỉ phép cũng phải báo trên nhóm"),   # quy định, không phải việc của riêng ai
+    ("từ tuần sau mọi người phải đeo thẻ nhé", "Từ tuần sau mọi người phải đeo thẻ"),
+    ("thế là thứ bảy này cả phòng đi ăn lẩu", "Thế là thứ bảy này cả phòng đi ăn lẩu"),
+    ("rứa từ tuần sau đội mình tập sáu giờ tối thứ ba", "Rứa từ tuần sau đội mình tập sáu giờ tối thứ ba"),
+    ("thôi vầy vụ này mình trồng dưa liền", "Thôi vầy vụ này mình trồng dưa liền"),
+    ("nếu không ai ý kiến gì thì thống nhất lấy mẫu thứ hai", "Nếu không ai ý kiến gì thì thống nhất lấy mẫu thứ hai"),
+    ("từ nay đến tết còn hai mươi ngày nữa thôi", ""),
+    ("nóng quá ai cũng chịu hết nổi", ""),
+    ("bữa trước cũng thống nhất sáu giờ rồi mà có ai tới đúng giờ đâu", ""),
+    ("nếu cả nhà đồng ý hết thì mai mới đặt cọc được", ""),
+])
+def test_everyone_agreed_and_house_rules(sentence, decision):
+    assert _around(sentence) == ([], [decision] if decision else [])
+
+
+@pytest.mark.parametrize("sentence, owner, task, due", [
+    ("chiều thứ tư này anh phong đứng lớp hướng dẫn cho mấy bạn mới giúp em", "anh Phong", "Đứng lớp hướng dẫn cho mấy bạn mới", "chiều thứ tư này"),
+    ("mai lộc gọi mối rau giùm chị", "Lộc", "Gọi mối rau", "mai"),
+    ("mai lan gọi khách giùm chị", "Mai Lan", "Gọi khách", ""),
+    ("thọ soạn hồ sơ trước thứ sáu", "Thọ", "Soạn hồ sơ", "trước thứ sáu"),
+    ("phước chở mấy đứa nhỏ lên phường chiều thứ tư nghe", "Phước", "Chở mấy đứa nhỏ lên phường", "chiều thứ tư"),
+    ("quý nhớ vá lại mấy trái bóng trước buổi tập tới nghe", "Quý", "Vá lại mấy trái bóng", "trước buổi tập tới"),
+    ("file hôm qua tâm nhớ chép hết sang ổ cứng tối nay nhé", "Tâm", "File hôm qua: chép hết sang ổ cứng", "tối nay"),
+    ("năm con đó cứ để tui chích thuốc", "", "Năm con đó: chích thuốc", ""),
+    ("bản tiếng anh thì để chị nhờ cô bạn dịch cho", "", "Bản tiếng anh: nhờ cô bạn dịch cho", ""),
+    ("vụ hầm đó giao hậu nghen kêu người ta lại trám chỗ xì trong tháng này", "Hậu", "Vụ hầm đó: kêu người ta lại trám chỗ xì", "trong tháng này"),
+    ("dán nhãn từng thùng vô giùm chị nhé hiếu không có ngày lấy nhầm", "Hiếu", "Dán nhãn từng thùng vô", ""),
+    ("bảng giá mới để em em đem ra tiệm in cho rẻ", "", "Bảng giá mới: đem ra tiệm in cho rẻ", ""),                                # nói vấp "em em"
+    ("giấy của em hết hạn rồi thôi sáng mai em chạy đi làm lại", "", "Chạy đi làm lại", "sáng mai"),
+    ("chị lan nấu cơm cho cả đội tối ni nhé", "chị Lan", "Nấu cơm cho cả đội", "tối ni"),                                     # giọng Trung
+    ("bình chở hàng qua kho trong bữa ni nghe", "Bình", "Chở hàng qua kho", "trong bữa ni"),
+    ("tổ may ngồi sửa lại mấy cái áo lỗi trước hôm mười sáu hỉ", "Tổ may", "Ngồi sửa lại mấy cái áo lỗi", "trước hôm mười sáu"),
+    ("phông nền thì nhờ tổ kỹ thuật làm nghe xong trước hôm hai mươi mốt để còn treo thử", "Tổ kỹ thuật", "Phông nền", "trước hôm hai mươi mốt"),
+    ("dán lại nhãn kho thiếu nhi thì giao cho my nghe", "My", "Dán lại nhãn kho thiếu nhi", ""),
+    ("vụ xếp bao thì giao tổ ủi làm xong trước trưa thứ sáu nghen", "Tổ ủi", "Vụ xếp bao: làm xong", "trước trưa thứ sáu"),      # tên tổ trùng động từ
+    ("bình làm chương trình khuyến mãi trước thứ sáu nhé", "Bình", "Làm chương trình khuyến mãi", "trước thứ sáu"),           # "mãi" trong "khuyến mãi"
+    ("chị hoài gọi khách giúp em nhé", "chị Hoài", "Gọi khách", ""),                                                           # Hoài là tên người
+])
+def test_names_deadlines_and_offers_in_everyday_speech(sentence, owner, task, due):
+    assert _around(sentence) == ([(owner, task, due)], [])
+
+
+@pytest.mark.parametrize("sentence", [
+    "nhựt rửa máng ăn mà nó trốn đi đá gà",                 # kể tội
+    "thím tám nấu nồi canh chua thơm tới đây nè",           # lời khen
+    "sáng thứ năm em mở ra thấy nó lên bốn mươi độ",        # kể lại
+    "chị kể chuyện cho con nít nghe",                       # nghe thật, không phải "nhé"
+    "bà năm nấu ngon mà bữa nay cá kho mặn quá trời",
+    "anh khoa gọi chị ba cuộc từ sáng tới giờ hỏi hàng hoài",
+    "con thắm may lẹ thiệt một buổi ra tám chục cái cổ áo",
+    "cô huyền phun khử khuẩn ba phòng từ chiều thứ bảy rồi còn gì",
+    "bọn trẻ ngồi đọc quên cả ăn trưa cô giáo phải gọi mãi",
+])
+def test_gossip_is_not_work(sentence):
+    assert _around(sentence) == ([], [])
+
+
+@pytest.mark.parametrize("sentence", ["thôi buổi trưa cả nhà", "vậy thứ sáu mọi người", "thôi vầy lứa này mình", "rứa từ tuần sau đội mình", "thế là cả phòng", "mai lan", "cứ để", "nghe"])
+def test_sentence_that_stops_halfway_does_not_crash(sentence):
+    found, settled = _around(sentence)
+    assert found == []
+
+
+@pytest.mark.parametrize("glue", ["\n", " "])
+def test_one_assignment_and_two_volunteers_make_a_meeting(glue):
+    lines = ["hôm nay mình bàn chuyện trang trí lớp", "mấy tấm bìa cũ phai màu hết rồi", "chị lan mua thêm giấy màu trước thứ năm nhé", "năm ngoái treo đèn nhìn cũng đẹp",
+             "để em viết tờ thông báo dán ngoài cổng", "phụ huynh hỏi suốt từ tuần trước", "còn cái quạt hỏng thì để tôi gọi thợ chiều mai"]
+    found = sorted((i["owner"], i["task"], i["due"]) for i in analyze_heuristic(glue.join(lines))["action_items"])
+    assert [(who, due) for who, _, due in found] == [("", "chiều mai"), ("", ""), ("chị Lan", "trước thứ năm")]
+    assert found[0][1] == "Cái quạt hỏng: gọi thợ" and found[2][1] == "Mua thêm giấy màu"
+    assert found[1][1].startswith("Viết tờ thông báo dán")   # nói liền một mạch thì chỗ hết câu chỉ là ước lượng
+
+
+def test_speaker_offering_to_explain_is_still_a_talk():
+    lines = ["xin chào các bạn hôm nay mình nói về cách trồng rau", "để mình giải thích vì sao đất cần tơi xốp", "chị lan gửi hạt giống cho mình tuần trước nhé",
+             "để mình làm thử một chậu cho các bạn xem", "rau cải cần nắng khoảng sáu tiếng một ngày", "tưới nhiều quá thì rễ bị thối"]
+    assert all(not item["task"].startswith("Giải thích") for item in analyze_heuristic("\n".join(lines))["action_items"])
+
+
+@pytest.mark.parametrize("mark", ["…", "-", "(", "...", "\"", "/"])
+def test_lone_punctuation_before_calling_word_is_not_a_name(mark):
+    for line in (f"{mark} ơi gửi báo cáo giúp em trước thứ sáu nhé", f"anh {mark} ơi gọi khách giúp chị nhé", f"nhờ {mark} ơi kiểm tra máy in hộ tôi"):
+        result = analyze_heuristic("lan gửi biên bản cho mọi người nhé\nbình đặt phòng họp trước thứ tư nhé\n" + line)
+        assert all(item["owner"].strip(" .…-(\"/") == item["owner"] for item in result["action_items"])

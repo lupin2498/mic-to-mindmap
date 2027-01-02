@@ -2,9 +2,11 @@
 tạo ra: chữ thường, không dấu câu, lẫn từ đệm)."""
 import re
 
+import pytest
+
 from samples import SAMPLES
 
-from app.heuristic import analyze_heuristic, find_due, find_owner, make_task, title_for
+from app.heuristic import analyze_heuristic, find_due, find_owner, make_task, tidy_spoken, title_for
 from app.mindmap import MAX_CHILDREN, count_nodes, flatten_titles, meeting_markdown
 from app.outline import outline, topic_cues
 from app.textutil import analyze_sentences, digits_for_words, join_utterances, keyphrase_stats, split_sentences
@@ -356,3 +358,23 @@ def test_due_prefers_a_marked_deadline_over_a_narrative_time():
     # chỉ có một mốc thời gian: vẫn lấy như trước
     assert find_due("Bình gửi báo cáo tuần sau") == "tuần sau"
     assert find_due("hôm nay An gửi báo cáo") == "hôm nay"
+
+
+@pytest.mark.parametrize("spoken, written", [
+    ("số không chín không chín một hai ba bốn năm sáu", "số 0909123456"),           # cặp chữ số lặp lại không phải nói vấp
+    ("gọi vào số một chín không không một một bốn năm", "gọi vào số 19001145"),
+    ("máy bàn là không hai tám ba tám hai hai một một hai hai", "máy bàn là 02838221122"),
+    ("có cháy thì gọi một một bốn", "có cháy thì gọi 114"),
+    ("năm hai không hai sáu ba bộ phận", "năm 2026 ba bộ phận"),
+])
+def test_phone_numbers_keep_every_digit(spoken, written):
+    assert digits_for_words(tidy_spoken(spoken)) == written
+
+
+def test_phone_numbers_survive_in_tasks_and_map():
+    talk = ["hôm nay mình họp về tổng đài khách hàng", "khách hàng than phiền tổng đài hay bận", "bình gọi lại cho khách theo số không chín không chín một hai ba bốn năm sáu nhé",
+            "lan kiểm tra tổng đài khách hàng trong tuần này", "có cháy thì gọi một một bốn"]
+    result = analyze_heuristic("\n".join(talk))
+    assert any("không chín không chín một hai ba bốn năm sáu" in item["task"] for item in result["action_items"])
+    assert "0909123456" in str(result["mindmap"])
+    assert "một một bốn" in str(result) or "114" in str(result)

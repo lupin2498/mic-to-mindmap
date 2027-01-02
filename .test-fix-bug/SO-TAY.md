@@ -62,13 +62,17 @@
 - [ ] Người dùng quyết: hỏi lại trước khi bỏ bản ghi chưa xử lý (bấm "Cuộc họp mới", ghi mới) và khi mở cuộc họp khác lúc còn phần sửa chưa lưu. Hiện bỏ luôn không hỏi.
 - [ ] Người dùng quyết: cuộc họp dưới 20 câu còn liệt kê quyết định cũ được kể lại (19 câu ra 6 quyết định, 20 câu ra 2); mỗi cuộc họp chỉ hiện tối đa 12 việc.
 - [ ] Người dùng quyết: màn 320px có đầu trang dính cao khoảng 175px và sơ đồ 8 nhánh phải kéo ngang.
-- [ ] Bộ máy: "trước ngày mùng năm tháng một" mất chữ "trước"; "hai giờ chiều mai" chỉ còn "chiều mai"; "nếu mà giảm như vậy thì phải..." bị nhận là việc.
+- [ ] Bộ máy: "nếu mà giảm như vậy thì phải..." bị nhận là việc; hai tên đứng trần nói liền không có từ nối ("quỳnh làm slide linh thuyết trình") bị gộp làm một việc.
+- [ ] Bộ máy: đo lại việc/người/hạn trên cuộc họp thật (có người nói xen nhau, bộ nhận dạng nghe sai tên). Lần đo khách quan gần nhất (02/01/2027, sáu cuộc họp lạ, chấm một lần): 22/37 việc, 12 việc thừa, 5/14 điều chốt; còn một lượt chỉnh nhỏ sau đó chưa đo. Ba bộ đã mở không dùng để đo được nữa, lần sau phải viết bộ mới.
 - [ ] Bộ máy: một đoạn lặp y hệt hơn 100 lần (28.000 từ) mất khoảng 10 giây.
 - [ ] Bản ghi chỉ có âm thanh (máy không nhận dạng trực tiếp) vẫn mất nếu app bị tắt giữa lúc ghi: bản cất tạm chỉ giữ chữ.
 - [ ] `setCapture` không thu hồi object URL cũ; bấm ghi ngay khi vừa dừng thì không có phản hồi.
 
 ## Ghi nhanh
 - WebKitGTK (`webkit2gtk-driver` + selenium + xvfb) chạy được bản PWA với user agent iPhone: bắt lỗi riêng của WebKit mà Chromium không có, không cần máy Mac.
+- Điểm trên bộ tự viết rồi tự chỉnh luật theo (21/21) không nói gì về cuộc họp lạ (6/38). Nhờ người khác viết đề kèm đáp án, khóa luật rồi mới chấm, chấm một lần; mở ra chỉnh tiếp thì bộ đó thành bộ cũ.
+- So ngẫu nhiên hai bộ máy bằng câu ghép từ chính danh sách từ của luật mới tìm ra nhiều hơn câu ngẫu nhiên chung chung (bắt được lỗi dừng máy ở câu cụt).
+- Bước dọn lời nói vấp đụng vào số đọc từng chữ: mỗi lần sửa phải chạy lại nhóm số điện thoại trong `test_engine.py`.
 - Đo ngưỡng cắt đoạn/ngắt câu của bộ nhận dạng trên giọng thật (FLEURS `vi_vn`, tập dev) chứ đừng chỉnh theo mô hình đồ chơi: đồ chơi đúng 100% ở mọi ngưỡng.
 - Safari ở tab riêng tư, và mọi phiên do WebDriver mở, không cho cất `Blob` vào IndexedDB ("Error preparing Blob/File data"): kho phải có đường cất `ArrayBuffer` dự phòng (bước `iphone-tab-rieng-tu`).
 - File mp4 do `MediaRecorder` của WebKit ghi chỉ khai thời lượng khúc đầu (khoảng 1 giây) dù đủ tiếng: đừng lấy `audio.duration` thay cho thời lượng đã đo.
@@ -83,3 +87,4 @@
 - 2026-11-14 | nhánh ccr-917aaad6-9ufq0r | lượt test-fix-bug: nhập file, nhận dạng giọng nói, bộ máy không cần AI, giao diện điện thoại, plugin | pytest 120 → 122, E2E 34 → 38, JVM 41 → 42 | sửa 10 lỗi (3 cao) + 1 khẳng định lỏng | 1 lần đỏ trên CI do phông rộng hơn (lộ thêm lỗi nút không xuống dòng, đã sửa) | 36 phút
 - 2026-12-30 | nhánh ccr-917aaad6-9ufq0r | sửa lỗi iPhone không nhận dạng được giọng nói, thêm nhập bản ghi âm trên iPhone: bản PWA mang theo bộ nhận dạng tiếng Việt chạy trong trang | pytest 127 → 133, E2E 39 → 47, thêm 18 test Node | sai 9% số từ trên 361 câu FLEURS | sửa thêm: tab riêng tư không giữ được bản ghi âm, thời lượng hiện 00:00 khi tự bấm xử lý | chưa thử trên iPhone thật
 - 2027-01-01 | nhánh ccr-917aaad6-9ufq0r | sha 4e8bb3f | toàn diện: sơ đồ theo mạch người nói, quãng dừng, luồng điện thoại, máy chủ | pytest 141 → 159, E2E 49 → 58, Node 27 → 32, JVM 45 | sửa 24 lỗi (1 nghiêm trọng, 7 cao) trong 11 commit | chưa đẩy lên, chưa có CI | 83 phút
+- 2027-01-02 | nhánh ccr-917aaad6-9ufq0r | kiểm lại độc lập sau lượt 01/01: nút xuất trong app, bảng việc, iPad, họp nói miệng trên ba bộ cuộc họp lạ, số điện thoại, dấu câu lạ | pytest 159 → 359, E2E 58 → 63, JVM 45 | việc tìm được trên bộ lạ cuối: 5/37 → 22/37 | sửa thêm 2 lỗi dừng máy (câu cụt; dấu câu trước "ơi"), 1 lỗi mất chữ số | chưa thử trên điện thoại thật

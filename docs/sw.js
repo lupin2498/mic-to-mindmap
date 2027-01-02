@@ -1,7 +1,7 @@
 /* Service worker của bản cài PWA Mic to Mindmap (tạo bởi mobile/build-web.js --pwa, đừng sửa tay).
    Lưu sẵn toàn bộ ứng dụng khi cài, nên mở được và dùng được khi không có mạng. Mỗi bản dựng có VERSION riêng: lần mở
    ứng dụng có mạng sau đó trình duyệt thấy sw.js đổi, tải bản mới về, xóa bản cũ. */
-const VERSION = 'af576248eb02';
+const VERSION = '3e09dec350b4';
 const CACHE = 'm2m-' + VERSION;
 const FILES = [
   "./",

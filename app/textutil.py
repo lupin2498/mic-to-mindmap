@@ -178,10 +178,36 @@ def _below_thousand(low: list[str], i: int) -> tuple[int, int]:
     return _below_hundred(low, i)
 
 
+def _phone_at(low: list[str], i: int) -> int:
+    """Số từ của số điện thoại đọc rời từng chữ số, "không chín không chín một hai ba...", "một chín không không..."; không phải thì 0."""
+    n = len(low)
+    hotline = i + 3 < n and low[i] == "một" and low[i + 1] in ("chín", "tám") and low[i + 2] == "không" and low[i + 3] == "không"
+    if low[i] != "không" and not hotline:
+        return 0
+    most = 11 if i + 1 < n and low[i + 1] == "hai" else 10      # máy bàn "không hai..." dài hơn di động một chữ số
+    j = i
+    while j < n and low[j] in _ONES and low[j] not in ("mốt", "lăm", "nhăm") and j - i < most:
+        j += 1
+    if j < n and (low[j] in _THOUSANDS or low[j] in ("trăm", "mươi", "triệu", "tỷ", "tỉ")):
+        j -= 1
+    return j - i if j - i >= 7 else 0
+
+
+def spelled_digits(words: list[str]) -> bool:
+    """"không chín": từng chữ số đọc rời; lặp lại là số điện thoại, không phải nói vấp."""
+    for word in words:
+        if word not in _ONES:
+            return False
+    return True
+
+
 def _spoken_number(low: list[str], i: int) -> tuple[str, int]:
     """Số đọc bằng chữ bắt đầu tại i: (viết bằng chữ số, số từ). Chỉ nhận khi chắc chắn là số: có "mươi", "trăm", "phẩy", "phần trăm"
     hoặc ít nhất ba chữ số đọc rời ("hai không hai hai"); "hai ba người", "năm nay" thì để nguyên."""
     n = len(low)
+    phone = _phone_at(low, i)
+    if phone > 0:
+        return "".join([str(_ONES[low[k]]) for k in range(i, i + phone)]), phone
     value, size = _below_thousand(low, i)
     if size > 0 and i + size < n and low[i + size] in _THOUSANDS:
         rest, more = _below_thousand(low, i + size + 1)
@@ -200,6 +226,8 @@ def _spoken_number(low: list[str], i: int) -> tuple[str, int]:
             j += 1
         if j < n and j > i and (low[j] in _THOUSANDS or low[j] in ("trăm", "mươi", "triệu", "tỷ", "tỉ")):
             j -= 1              # chữ số cuối thuộc về số đứng sau: "quý hai năm | hai nghìn..."
+        if j - i > 4 and i > 0 and low[i - 1] == "năm" and low[i] == "hai" and low[i + 1] == "không":
+            j = i + 4           # "năm hai không hai sáu | ba bộ phận"
         run = j - i
         # "năm hai không hai hai": chữ "năm" là năm tháng; "quý một | hai không hai hai": "một" thuộc về "quý"
         if run >= 4 and (low[i] == "năm" or (run >= 5 and i > 0 and low[i - 1] in _COUNTED)):
