@@ -196,9 +196,11 @@ sơn lại hàng rào") chưa nhận ra là giao cho đội; nói liền một m
 | E2E Playwright (Chromium) | 63 bước đạt / 63 |
 | JUnit Android chạy tại chỗ | 45 đạt / 45 |
 | WebKitGTK giả làm iPhone, bản PWA | nhập file m4a, ghi trực tiếp, nhập file khi mất mạng: ra đúng toàn bộ câu mẫu; xuất MD, SVG, PNG ra file |
+| Safari trên iPhone giả lập (GitHub, iOS cũ nhất và mới nhất có sẵn) | nhập file m4a và ghi trực tiếp: đạt ở commit `28d9a20`; phần ghi âm và nhận dạng không đổi từ đó |
 | So hai bộ máy Python và JavaScript bằng câu ngẫu nhiên | hơn 21.000 ca và 52.800 ca số đọc bằng chữ, không ca nào lệch |
 | Bản web dựng sẵn (`docs/`) so với mã nguồn | 42 cuộc họp, không lệch |
 | Tốc độ trên máy này | JavaScript 10.000 từ khoảng 0,25 giây, 40.000 từ 0,8-1,1 giây; Python 26.400 từ 4,7 giây |
+| GitHub, commit `93bcb44` | kiểm thử, dựng APK, dựng IPA, trang web: đạt |
 
 Chưa chạy trên điện thoại thật.
 
